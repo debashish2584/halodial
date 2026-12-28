@@ -1,0 +1,17 @@
+# ESP-IDF build artifacts
+build/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+# Python
+.venv/
+__pycache__/
+# Editors/OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+# STL/STEP intermediates (keep parametric source + final exports)
+*.3mf
+*.gcode
