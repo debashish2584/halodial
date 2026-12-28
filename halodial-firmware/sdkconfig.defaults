@@ -1,0 +1,9 @@
+# HaloDial v1.0 baseline (ESP32-S3R8, CrowPanel 2.1")
+# 8MB OPI PSRAM — required for RGB666 framebuffers (K4 bounce buffers)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# 16MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# TinyUSB composite HID (wired v1 HID transport)
+CONFIG_TINYUSB=y
