@@ -12,6 +12,13 @@ __pycache__/
 .idea/
 .DS_Store
 *.swp
-# STL/STEP intermediates (keep parametric source + final exports)
+# STL/STEP/Reference binary artifacts (keep parametric source + final renders/docs)
+halodial-enclosure/reference/*.stp
+*.step
+*.stl
+*.pdf
+*.brd
+*.sch
+*.jpg
 *.3mf
 *.gcode
