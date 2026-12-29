@@ -59,11 +59,14 @@
 #define HALDOC_LCD_V_RES      480
 #define HALDOC_LCD_PIN_CS     16
 #define HALDOC_LCD_PIN_SCK    2              /* SPI init channel (ST7701 9-bit 3-wire) */
+#define HALDOC_LCD_PIN_MOSI   1              /* SPI init data (SDA/MOSI) */
 #define HALDOC_LCD_PIN_DE     40
 #define HALDOC_LCD_PIN_VSYNC  7
 #define HALDOC_LCD_PIN_HSYNC  15
 #define HALDOC_LCD_PIN_PCLK   41             /* NOTE: PCLK polarity inverted on this panel */
-/* RGB data lines (RGB666): R0-4, G0-5, B0-4 */
+/* RGB data lines: 16 physical pins wired (R0-4, G0-5, B0-4 = RGB565 layout).
+ * ST7701S init configures 18-bit/RGB666 controller mode (COLMOD=0x60, 0xCD=0x08)
+ * to avoid black-renders-as-green; verify lane alignment visually on bring-up. */
 #define HALDOC_LCD_PIN_R0     46
 #define HALDOC_LCD_PIN_R1     3
 #define HALDOC_LCD_PIN_R2     8
