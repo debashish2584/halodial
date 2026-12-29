@@ -19,6 +19,8 @@
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 #include "class/hid/hid_device.h"
+#include "class/msc/msc.h"
+#include "msc_disk_image.h"
 
 static const char *TAG = "halodial_hid";
 
@@ -30,6 +32,7 @@ enum {
     ITF_NUM_CDC = 0,
     ITF_NUM_CDC_DATA,
     ITF_NUM_HID,
+    ITF_NUM_MSC,
     ITF_NUM_TOTAL
 };
 
@@ -37,8 +40,10 @@ enum {
 #define EPNUM_CDC_OUT       0x02
 #define EPNUM_CDC_IN        0x82
 #define EPNUM_HID           0x83
+#define EPNUM_MSC_OUT       0x04
+#define EPNUM_MSC_IN        0x84
 
-#define TUSB_DESC_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
+#define TUSB_DESC_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN + TUD_MSC_DESC_LEN)
 
 static const uint8_t s_hid_report_desc[] = {
     TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(REPORT_ID_CONSUMER)),
@@ -49,6 +54,7 @@ static const uint8_t s_cfg_desc[] = {
                           TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
     TUD_HID_DESCRIPTOR(ITF_NUM_HID, 5, false, sizeof(s_hid_report_desc), EPNUM_HID, 16, 10),
+    TUD_MSC_DESCRIPTOR(ITF_NUM_MSC, 6, EPNUM_MSC_OUT, EPNUM_MSC_IN, 64),
 };
 
 static const char *s_str_desc[] = {
@@ -58,6 +64,7 @@ static const char *s_str_desc[] = {
     "HD0001",                        /* 3: Serial */
     "HaloDial Serial",               /* 4: CDC Interface */
     "HaloDial Media HID",            /* 5: HID Interface */
+    "HaloDial Installer",            /* 6: MSC Interface */
 };
 
 static QueueHandle_t s_hid_queue = NULL;
@@ -87,6 +94,64 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            uint8_t const *buffer, uint16_t bufsize)
 {
     (void)instance; (void)report_id; (void)report_type; (void)buffer; (void)bufsize;
+}
+
+/* ---------------- TinyUSB MSC read-only virtual drive (HALODIAL) ---------------- */
+void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16], uint8_t product_rev[4])
+{
+    (void)lun;
+    memcpy(vendor_id, "HaloDial", 8);
+    memcpy(product_id, "Installer Drive ", 16);
+    memcpy(product_rev, "1.0 ", 4);
+}
+
+bool tud_msc_test_unit_ready_cb(uint8_t lun)
+{
+    (void)lun;
+    return true;
+}
+
+void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size)
+{
+    (void)lun;
+    *block_count = HALODIAL_MSC_BLOCK_COUNT;
+    *block_size = HALODIAL_MSC_BLOCK_SIZE;
+}
+
+bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject)
+{
+    (void)lun; (void)power_condition; (void)start; (void)load_eject;
+    return true;
+}
+
+bool tud_msc_is_writable_cb(uint8_t lun)
+{
+    (void)lun;
+    return false;
+}
+
+int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize)
+{
+    (void)lun;
+    if (lba >= HALODIAL_MSC_BLOCK_COUNT) return -1;
+    memcpy(buffer, s_halodial_msc_disk[lba] + offset, bufsize);
+    return (int32_t)bufsize;
+}
+
+int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize)
+{
+    (void)lun; (void)lba; (void)offset; (void)buffer; (void)bufsize;
+    return -1; /* read-only */
+}
+
+int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void *buffer, uint16_t bufsize)
+{
+    (void)buffer; (void)bufsize;
+    if (scsi_cmd[0] == SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL) {
+        return 0;
+    }
+    tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20, 0x00);
+    return -1;
 }
 
 /* ---------------- Cross-platform CDC JSON-line parser ---------------- */
