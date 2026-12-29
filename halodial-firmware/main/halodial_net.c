@@ -532,11 +532,26 @@ static void net_worker_task(void *arg)
                 setenv("TZ", s_cfg.tz, 1);
                 tzset();
                 esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-                esp_sntp_setservername(0, "pool.ntp.org");
-                esp_sntp_setservername(1, "time.google.com");
+                esp_sntp_setservername(0, "time.google.com");
+                esp_sntp_setservername(1, "time.cloudflare.com");
+                esp_sntp_setservername(2, "pool.ntp.org");
                 esp_sntp_set_time_sync_notification_cb(sntp_sync_cb);
                 esp_sntp_init();
                 sntp_started = true;
+            }
+
+            /* Defensive check / fast retry if initial SNTP packet dropped during boot */
+            if (time(NULL) > 1700000000) {
+                xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+                s_status.time_synced = true;
+                xSemaphoreGive(s_state_mutex);
+            } else {
+                static int sntp_wait_loops = 0;
+                if (++sntp_wait_loops >= 3) {
+                    sntp_wait_loops = 0;
+                    ESP_LOGW(TAG, "SNTP still unsynced — retrying");
+                    esp_sntp_restart();
+                }
             }
 
             int64_t now_s = (int64_t)time(NULL);
