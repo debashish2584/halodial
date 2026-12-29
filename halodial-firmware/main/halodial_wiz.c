@@ -18,6 +18,9 @@
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
+
+#define WIZ_NVS_NS "wiz_names"
 
 static const char *TAG = "halodial_wiz";
 
@@ -51,6 +54,18 @@ static inline int64_t now_ms(void)
 
 static void resolve_name(const char *mac, bool is_rgb, char *out, size_t out_len)
 {
+    /* 1. Check NVS custom name keyed by permanent MAC */
+    nvs_handle_t h;
+    if (nvs_open(WIZ_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = out_len;
+        if (nvs_get_str(h, mac, out, &len) == ESP_OK && out[0] != '\0') {
+            nvs_close(h);
+            return;
+        }
+        nvs_close(h);
+    }
+
+    /* 2. Default known fallback map */
     for (size_t i = 0; i < sizeof(s_known_names) / sizeof(s_known_names[0]); i++) {
         if (strcasecmp(mac, s_known_names[i].mac) == 0) {
             strncpy(out, s_known_names[i].name, out_len - 1);
@@ -60,6 +75,36 @@ static void resolve_name(const char *mac, bool is_rgb, char *out, size_t out_len
     }
     const char *tail = (strlen(mac) >= 4) ? (mac + strlen(mac) - 4) : mac;
     snprintf(out, out_len, "%s %s", is_rgb ? "RGB" : "TW", tail);
+}
+
+esp_err_t halodial_wiz_rename_bulb(const char *mac, const char *name)
+{
+    if (!mac || mac[0] == '\0' || !name || name[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(WIZ_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_str(h, mac, name);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err == ESP_OK) {
+        xSemaphoreTake(s_wiz_mutex, portMAX_DELAY);
+        for (int i = 0; i < s_bulb_count; i++) {
+            if (strcasecmp(s_bulbs[i].mac, mac) == 0) {
+                strncpy(s_bulbs[i].name, name, sizeof(s_bulbs[i].name) - 1);
+                s_bulbs[i].name[sizeof(s_bulbs[i].name) - 1] = '\0';
+                break;
+            }
+        }
+        xSemaphoreGive(s_wiz_mutex);
+        ESP_LOGI(TAG, "Renamed '%s' -> '%s' (saved in NVS)", mac, name);
+    }
+    return err;
 }
 
 static int find_or_add_bulb_locked(const char *mac)

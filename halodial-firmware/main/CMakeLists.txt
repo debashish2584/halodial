@@ -4,6 +4,7 @@ idf_component_register(SRCS "halodial_main.c"
                             "halodial_ui.c"
                             "halodial_wiz.c"
                             "halodial_hid.c"
+                            "halodial_web.c"
                        INCLUDE_DIRS "." "../boards"
                        REQUIRES esp_lcd esp_driver_i2c esp_driver_ledc esp_driver_gpio
                                 esp_timer nvs_flash esp_wifi esp_netif esp_event

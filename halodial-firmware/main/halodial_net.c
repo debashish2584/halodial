@@ -608,13 +608,17 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         s_retry_count = 0;
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT | GEO_REFRESH_BIT);
         xSemaphoreTake(s_state_mutex, portMAX_DELAY);
         s_status.wifi_connected = true;
         s_status.portal_active = false;
+        if (event) {
+            snprintf(s_status.ip, sizeof(s_status.ip), IPSTR, IP2STR(&event->ip_info.ip));
+        }
         xSemaphoreGive(s_state_mutex);
-        ESP_LOGI(TAG, "Wi-Fi connected!");
+        ESP_LOGI(TAG, "Wi-Fi connected! IP: %s", s_status.ip);
     }
 }
 

@@ -19,6 +19,7 @@ typedef struct {
     bool portal_active;
     bool time_synced;
     char ssid[33];
+    char ip[16];
     char city[48];
     char tz[48];
     float lat;

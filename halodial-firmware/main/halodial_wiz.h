@@ -37,6 +37,9 @@ esp_err_t halodial_wiz_init(void);
 /** Trigger a fresh LAN broadcast discovery scan. */
 void halodial_wiz_trigger_discovery(void);
 
+/** Save a custom friendly name for a bulb MAC in NVS and update live state. */
+esp_err_t halodial_wiz_rename_bulb(const char *mac, const char *name);
+
 /** Number of discovered bulbs (0..WIZ_MAX_BULBS). */
 int halodial_wiz_get_count(void);
 

@@ -61,6 +61,9 @@ static lv_obj_t *s_lbl_temp = NULL;
 static lv_obj_t *s_lbl_cond = NULL;
 static lv_obj_t *s_lbl_badge = NULL;
 static lv_obj_t *s_setup_card = NULL;
+static lv_obj_t *s_info_btn = NULL;
+static lv_obj_t *s_info_popup = NULL;
+static lv_obj_t *s_info_url_lbl = NULL;
 static lv_obj_t *s_overlay_arc = NULL;
 static lv_obj_t *s_overlay_lbl = NULL;
 static int64_t s_overlay_hide_ms = 0;
@@ -148,6 +151,28 @@ static void on_tw_slider_changed(lv_event_t *e)
     s_last_touch_ctrl_ms = esp_timer_get_time() / 1000;
 }
 
+static void on_info_open(lv_event_t *e)
+{
+    (void)e;
+    halodial_net_status_t net;
+    halodial_net_get_status(&net);
+    char buf[96];
+    if (net.wifi_connected && net.ip[0]) {
+        snprintf(buf, sizeof(buf),
+                 "Open in browser:\nhttp://%s/\n\nHold knob 3s\nto change Wi-Fi", net.ip);
+    } else {
+        snprintf(buf, sizeof(buf), "Not connected to Wi-Fi.\n\nHold knob 3s\nto run Wi-Fi Setup");
+    }
+    lv_label_set_text(s_info_url_lbl, buf);
+    lv_obj_clear_flag(s_info_popup, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_info_close(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_add_flag(s_info_popup, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* ---------------- Build Home screen ---------------- */
 static void build_home_group(lv_obj_t *parent)
 {
@@ -216,8 +241,58 @@ static void build_home_group(lv_obj_t *parent)
     lv_obj_set_style_pad_hor(s_lbl_badge, 10, 0);
     lv_obj_set_style_pad_ver(s_lbl_badge, 3, 0);
     lv_obj_set_style_radius(s_lbl_badge, 10, 0);
-    lv_obj_align(s_lbl_badge, LV_ALIGN_BOTTOM_MID, 0, -48);
+    lv_obj_align(s_lbl_badge, LV_ALIGN_BOTTOM_MID, 0, -82);
     lv_obj_add_flag(s_lbl_badge, LV_OBJ_FLAG_HIDDEN);
+
+    /* Subtle tappable "Setup" pill button on Home */
+    s_info_btn = lv_btn_create(s_home_grp);
+    lv_obj_set_size(s_info_btn, 92, 30);
+    lv_obj_set_style_radius(s_info_btn, 15, 0);
+    lv_obj_set_style_bg_color(s_info_btn, COL_SURFACE, 0);
+    lv_obj_set_style_border_width(s_info_btn, 1, 0);
+    lv_obj_set_style_border_color(s_info_btn, COL_RING_TRACK, 0);
+    lv_obj_align(s_info_btn, LV_ALIGN_BOTTOM_MID, 0, -34);
+    lv_obj_add_event_cb(s_info_btn, on_info_open, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sbl = lv_label_create(s_info_btn);
+    lv_label_set_text(sbl, "Setup");
+    lv_obj_set_style_text_font(sbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(sbl, COL_TEXT_DIM, 0);
+    lv_obj_center(sbl);
+
+    /* Live dashboard IP popup */
+    s_info_popup = lv_obj_create(s_home_grp);
+    lv_obj_set_size(s_info_popup, 320, 224);
+    lv_obj_center(s_info_popup);
+    lv_obj_set_style_bg_color(s_info_popup, COL_SURFACE, 0);
+    lv_obj_set_style_border_color(s_info_popup, COL_ACCENT, 0);
+    lv_obj_set_style_border_width(s_info_popup, 2, 0);
+    lv_obj_set_style_radius(s_info_popup, 22, 0);
+    lv_obj_clear_flag(s_info_popup, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *ipt = lv_label_create(s_info_popup);
+    lv_label_set_text(ipt, "HaloDial Web");
+    lv_obj_set_style_text_font(ipt, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(ipt, COL_TEXT_MAIN, 0);
+    lv_obj_align(ipt, LV_ALIGN_TOP_MID, 0, 10);
+
+    s_info_url_lbl = lv_label_create(s_info_popup);
+    lv_label_set_text(s_info_url_lbl, "");
+    lv_obj_set_style_text_align(s_info_url_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_info_url_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_info_url_lbl, COL_ACCENT, 0);
+    lv_obj_align(s_info_url_lbl, LV_ALIGN_CENTER, 0, -4);
+
+    lv_obj_t *cbtn = lv_btn_create(s_info_popup);
+    lv_obj_set_size(cbtn, 100, 34);
+    lv_obj_set_style_radius(cbtn, 12, 0);
+    lv_obj_set_style_bg_color(cbtn, COL_ACCENT, 0);
+    lv_obj_align(cbtn, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_event_cb(cbtn, on_info_close, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = lv_label_create(cbtn);
+    lv_label_set_text(cl, "Close");
+    lv_obj_set_style_text_color(cl, COL_BG, 0);
+    lv_obj_center(cl);
+    lv_obj_add_flag(s_info_popup, LV_OBJ_FLAG_HIDDEN);
 
     /* Captive portal card */
     s_setup_card = lv_obj_create(s_home_grp);
