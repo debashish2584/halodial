@@ -2,16 +2,22 @@
  * halodial_web.c — Router-style LAN web dashboard (http://<ip>/) once on Wi-Fi.
  *
  * Serves:
- *   GET  /                     Single-page status, WiZ rename & installer hub
- *   GET  /api/status           JSON status snapshot (city, weather, bulbs, USB)
- *   POST /wiz/rename           Form mac=...&name=... -> save friendly name in NVS
- *   POST /wiz/scan             Trigger fresh WiZ UDP :38899 discovery
- *   GET  /download/install.cmd Windows consent-based media bridge installer
- *   GET  /download/install.sh  macOS / Linux consent-based media bridge installer
+ *   GET  /                       Dashboard (status, Display Always-On, Photos, WiZ, installers)
+ *   GET  /api/status             JSON status snapshot
+ *   POST /wiz/rename             Form mac=...&name=... -> save friendly name in NVS
+ *   POST /wiz/scan               Trigger fresh WiZ UDP :38899 discovery
+ *   POST /display/settings       Form always_on=0|1&slide_sec=N -> save in NVS
+ *   POST /photos/upload          Raw 480x480 JPEG body (browser-resized) -> save to /photos
+ *   POST /photos/delete?name=... Delete one photo
+ *   POST /photos/clear           Delete all photos
+ *   GET  /download/install.cmd   Windows consent-based media bridge installer
+ *   GET  /download/install.sh    macOS / Linux consent-based media bridge installer
  */
 #include "halodial_web.h"
+#include "hal_board.h"
 #include "halodial_hid.h"
 #include "halodial_net.h"
+#include "halodial_photos.h"
 #include "halodial_wiz.h"
 
 #include <stdio.h>
@@ -21,6 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 
@@ -28,7 +35,6 @@ static const char *TAG = "halodial_web";
 
 static httpd_handle_t s_httpd = NULL;
 
-/* Embedded lightweight installers (redirect/fetch latest from GitHub) */
 static const char INSTALL_CMD_TXT[] =
     "@echo off\r\n"
     "title HaloDial Companion Installer (Windows)\r\n"
@@ -67,20 +73,44 @@ static const char DASHBOARD_HTML[] =
     ".card h3{margin:0 0 10px;font-size:15px;color:#e2e8f0}"
     ".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:14px}"
     ".k{color:#8b98ab;font-size:12px}.v{font-weight:600}"
-    "input{padding:8px 10px;border-radius:8px;border:1px solid #2b3444;background:#0b0f17;color:#fff;font-size:14px}"
+    "input,select{padding:8px 10px;border-radius:8px;border:1px solid #2b3444;background:#0b0f17;color:#fff;font-size:14px}"
     "button,.btn{display:inline-block;padding:8px 14px;border:0;border-radius:8px;background:#38bdf8;"
     "color:#06131d;font-weight:700;font-size:13px;cursor:pointer;text-decoration:none;margin-right:6px}"
     ".btn2{background:#1e293b;color:#e2e8f0;border:1px solid #334155}"
+    ".btnD{background:#451a1a;color:#fca5a5;border:1px solid #7f1d1d}"
     ".row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;"
     "border-top:1px solid #1b2434}.row:first-of-type{border-top:0}"
+    "#prev{border-radius:50%;border:2px solid #38bdf8;margin:10px auto;display:none;background:#000}"
+    ".chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}"
+    ".chip{background:#0b0f17;border:1px solid #2b3444;border-radius:8px;padding:4px 8px;font-size:12px;display:flex;align-items:center;gap:6px}"
+    ".chip button{padding:2px 6px;margin:0;font-size:11px}"
     "</style></head><body>"
     "<h1>HaloDial</h1><p class='sub'>Local wireless desk controller &mdash; zero cloud, zero hub</p>"
-    "<div class='card'><h3>Live Status</h3><div class='grid' id='st'>"
+    "<div class='card'><h3>Live Status</h3><div class='grid'>"
     "<div><div class='k'>Location</div><div class='v' id='city'>...</div></div>"
     "<div><div class='k'>Weather</div><div class='v' id='wx'>...</div></div>"
     "<div><div class='k'>USB Host</div><div class='v' id='usb'>...</div></div>"
     "<div><div class='k'>Now Playing</div><div class='v' id='np'>...</div></div>"
     "</div></div>"
+    "<div class='card'><h3>Display &amp; Slideshow</h3>"
+    "<div class='row'><div><div class='v'>Always-On Screen</div>"
+    "<div class='k'>Default OFF (25 s idle sleep)</div></div>"
+    "<label><input type='checkbox' id='ao' onchange='saveDisp()'> Enabled</label></div>"
+    "<div class='row'><div><div class='v'>Slideshow Interval</div>"
+    "<div class='k'>Rotates Home background photos</div></div>"
+    "<select id='iv' onchange='saveDisp()'>"
+    "<option value='0'>Off</option><option value='15'>15 sec</option>"
+    "<option value='30'>30 sec</option><option value='60'>1 min</option>"
+    "<option value='300'>5 min</option></select></div></div>"
+    "<div class='card'><h3>Background Photos (<span id='pcnt'>0</span> / 20)</h3>"
+    "<p class='k' style='margin:0 0 10px'>Resized &amp; circular-cropped to 480&times;480 right in your browser before upload.</p>"
+    "<input type='file' id='pf' accept='image/*' onchange='prepImg(this)'>"
+    "<canvas id='prev' width='180' height='180'></canvas>"
+    "<div style='margin-top:10px'>"
+    "<button id='ubtn' onclick='uploadImg()' disabled>Upload Photo</button>"
+    "<button class='btnD' onclick='clearImgs()'>Clear All</button>"
+    "<span id='pmsg' class='k'></span></div>"
+    "<div class='chips' id='plist'></div></div>"
     "<div class='card'><h3>Philips WiZ Lights</h3><div id='lights'>Loading...</div>"
     "<div style='margin-top:12px'><button class='btn2' onclick='scan()'>Re-scan LAN</button></div></div>"
     "<div class='card'><h3>Companion Bridge (Optional)</h3>"
@@ -88,24 +118,52 @@ static const char DASHBOARD_HTML[] =
     "<a class='btn' href='/download/install.cmd'>Windows (.cmd)</a>"
     "<a class='btn btn2' href='/download/install.sh'>macOS / Linux (.sh)</a></div>"
     "<script>"
+    "let jpgBlob=null;"
     "async function load(){"
     " const r=await fetch('/api/status');const d=await r.json();"
     " document.getElementById('city').textContent=d.city||'--';"
     " document.getElementById('wx').textContent=d.wx_valid?(d.temp.toFixed(1)+' C, '+d.cond):'--';"
     " document.getElementById('usb').textContent=d.usb?'HID + CDC Ready':'No Host';"
     " document.getElementById('np').textContent=d.title?(d.title+(d.artist?' - '+d.artist:'')):'Idle';"
+    " document.getElementById('ao').checked=!!d.always_on;"
+    " document.getElementById('iv').value=String(d.slide_sec);"
+    " document.getElementById('pcnt').textContent=d.photos.length;"
+    " document.getElementById('plist').innerHTML=d.photos.map(p=>`<span class=chip>${p}<button class=btnD onclick='delImg(\"${p}\")'>x</button></span>`).join('');"
     " const el=document.getElementById('lights');"
     " if(!d.bulbs.length){el.innerHTML='<span class=k>No lights discovered yet.</span>';return;}"
     " el.innerHTML=d.bulbs.map(b=>`<form class=row onsubmit='return ren(event,\"${b.mac}\")'>"
     "  <div><div class=v>${b.name}</div><div class=k>${b.type} &middot; ${b.ip} &middot; ${b.mac}</div></div>"
-    "  <div style='display:flex;gap:6px'><input name=name value='${b.name}' size=14>"
+    "  <div style='display:flex;gap:6px'><input name=name value='${b.name}' size=12>"
     "  <button type=submit>Save</button></div></form>`).join('');"
     "}"
+    "async function saveDisp(){"
+    " const ao=document.getElementById('ao').checked?1:0;"
+    " const iv=document.getElementById('iv').value;"
+    " await fetch('/display/settings',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    " body:'always_on='+ao+'&slide_sec='+iv});}"
+    "function prepImg(inp){const f=inp.files[0];if(!f)return;"
+    " const im=new Image();const u=URL.createObjectURL(f);"
+    " im.onload=()=>{URL.revokeObjectURL(u);const s=Math.min(im.width,im.height);"
+    "  const sx=(im.width-s)/2,sy=(im.height-s)/2;"
+    "  const c=document.createElement('canvas');c.width=480;c.height=480;"
+    "  c.getContext('2d').drawImage(im,sx,sy,s,s,0,0,480,480);"
+    "  const pv=document.getElementById('prev');pv.style.display='block';"
+    "  pv.getContext('2d').drawImage(c,0,0,180,180);"
+    "  c.toBlob(b=>{jpgBlob=b;document.getElementById('ubtn').disabled=false;"
+    "   document.getElementById('pmsg').textContent=' Ready ('+Math.round(b.size/1024)+' KB)';},'image/jpeg',0.82);};"
+    " im.src=u;}"
+    "async function uploadImg(){if(!jpgBlob)return;"
+    " document.getElementById('pmsg').textContent=' Uploading...';"
+    " const r=await fetch('/photos/upload',{method:'POST',body:jpgBlob});"
+    " document.getElementById('pmsg').textContent=r.ok?' Saved!':' Error: '+(await r.text());"
+    " jpgBlob=null;document.getElementById('ubtn').disabled=true;load();}"
+    "async function delImg(n){await fetch('/photos/delete?name='+encodeURIComponent(n),{method:'POST'});load();}"
+    "async function clearImgs(){if(!confirm('Delete all photos?'))return;"
+    " await fetch('/photos/clear',{method:'POST'});load();}"
     "async function ren(e,mac){e.preventDefault();"
     " const n=e.target.name.value.trim();if(!n)return false;"
     " await fetch('/wiz/rename',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-    " body:'mac='+encodeURIComponent(mac)+'&name='+encodeURIComponent(n)});"
-    " load();return false;}"
+    " body:'mac='+encodeURIComponent(mac)+'&name='+encodeURIComponent(n)});load();return false;}"
     "async function scan(){await fetch('/wiz/scan',{method:'POST'});setTimeout(load,4000);}"
     "load();setInterval(load,4000);"
     "</script></body></html>";
@@ -176,32 +234,114 @@ static esp_err_t h_status(httpd_req_t *req)
     halodial_net_get_weather(&wx);
     halodial_hid_get_media_info(&mi);
 
-    char *buf = calloc(1, 2048);
+    char *buf = calloc(1, 3072);
     if (!buf) return httpd_resp_send_500(req);
 
-    int pos = snprintf(buf, 2048,
+    int pos = snprintf(buf, 3072,
         "{\"city\":\"%s\",\"wx_valid\":%s,\"temp\":%.1f,\"cond\":\"%s\","
-        "\"usb\":%s,\"title\":\"%s\",\"artist\":\"%s\",\"bulbs\":[",
+        "\"usb\":%s,\"always_on\":%s,\"slide_sec\":%u,"
+        "\"title\":\"%s\",\"artist\":\"%s\",\"bulbs\":[",
         net.city, wx.valid ? "true" : "false", wx.temp_c, wx.condition,
         halodial_hid_is_mounted() ? "true" : "false",
+        hal_get_always_on() ? "true" : "false",
+        (unsigned)halodial_photos_get_interval(),
         mi.title, mi.artist);
 
     int cnt = halodial_wiz_get_count();
-    for (int i = 0; i < cnt && pos < 1850; i++) {
+    for (int i = 0; i < cnt && pos < 2200; i++) {
         halodial_wiz_bulb_t b;
         if (!halodial_wiz_get_bulb(i, &b)) continue;
-        pos += snprintf(buf + pos, 2048 - pos,
+        pos += snprintf(buf + pos, 3072 - pos,
             "%s{\"mac\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"type\":\"%s\",\"on\":%s,\"dim\":%u}",
             (i > 0) ? "," : "",
             b.mac, b.name, b.ip, b.is_rgb ? "RGB+TW" : "TW",
             b.state ? "true" : "false", (unsigned)b.dimming);
     }
-    snprintf(buf + pos, 2048 - pos, "]}");
+
+    pos += snprintf(buf + pos, 3072 - pos, "],\"photos\":[");
+    char names[HALODIAL_MAX_PHOTOS][16];
+    int pcnt = halodial_photos_list(names, HALODIAL_MAX_PHOTOS);
+    for (int i = 0; i < pcnt && pos < 2950; i++) {
+        pos += snprintf(buf + pos, 3072 - pos, "%s\"%s\"", (i > 0) ? "," : "", names[i]);
+    }
+    snprintf(buf + pos, 3072 - pos, "]}");
 
     httpd_resp_set_type(req, "application/json");
     esp_err_t ret = httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
     free(buf);
     return ret;
+}
+
+static esp_err_t h_disp_settings(httpd_req_t *req)
+{
+    char body[128] = { 0 };
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty");
+    body[len] = '\0';
+
+    char ao[8] = { 0 }, iv[16] = { 0 };
+    if (get_form(body, "always_on", ao, sizeof(ao))) {
+        hal_set_always_on(ao[0] == '1');
+    }
+    if (get_form(body, "slide_sec", iv, sizeof(iv))) {
+        int sec = atoi(iv);
+        if (sec < 0) sec = 0;
+        if (sec > 3600) sec = 3600;
+        halodial_photos_set_interval((uint16_t)sec);
+    }
+    return httpd_resp_sendstr(req, "OK");
+}
+
+static esp_err_t h_photo_upload(httpd_req_t *req)
+{
+    size_t total = req->content_len;
+    if (total == 0 || total > HALODIAL_PHOTO_MAX_BYTES) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Size invalid (max 256 KB)");
+    }
+
+    uint8_t *jpg = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!jpg) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+
+    size_t received = 0;
+    while (received < total) {
+        int r = httpd_req_recv(req, (char *)(jpg + received), total - received);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            free(jpg);
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Recv failed");
+        }
+        received += (size_t)r;
+    }
+
+    char saved_name[16] = { 0 };
+    esp_err_t err = halodial_photos_save(jpg, received, saved_name, sizeof(saved_name));
+    free(jpg);
+
+    if (err == ESP_ERR_NO_MEM) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Limit reached (20 photos max)");
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Save failed");
+    }
+    return httpd_resp_sendstr(req, saved_name);
+}
+
+static esp_err_t h_photo_delete(httpd_req_t *req)
+{
+    char q[64] = { 0 }, name[16] = { 0 };
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "name", name, sizeof(name)) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing name");
+    }
+    esp_err_t err = halodial_photos_delete(name);
+    return (err == ESP_OK) ? httpd_resp_sendstr(req, "OK")
+                           : httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+}
+
+static esp_err_t h_photo_clear(httpd_req_t *req)
+{
+    halodial_photos_clear();
+    return httpd_resp_sendstr(req, "OK");
 }
 
 static esp_err_t h_rename(httpd_req_t *req)
@@ -244,7 +384,8 @@ static void start_dashboard(void)
 {
     if (s_httpd) return;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.stack_size = 6144;
+    cfg.stack_size = 8192;
+    cfg.max_uri_handlers = 12;
     if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
         ESP_LOGW(TAG, "Dashboard httpd_start failed (portal may own port 80)");
         return;
@@ -252,6 +393,10 @@ static void start_dashboard(void)
     static const httpd_uri_t uris[] = {
         { .uri = "/",                     .method = HTTP_GET,  .handler = h_root },
         { .uri = "/api/status",           .method = HTTP_GET,  .handler = h_status },
+        { .uri = "/display/settings",     .method = HTTP_POST, .handler = h_disp_settings },
+        { .uri = "/photos/upload",        .method = HTTP_POST, .handler = h_photo_upload },
+        { .uri = "/photos/delete",        .method = HTTP_POST, .handler = h_photo_delete },
+        { .uri = "/photos/clear",         .method = HTTP_POST, .handler = h_photo_clear },
         { .uri = "/wiz/rename",           .method = HTTP_POST, .handler = h_rename },
         { .uri = "/wiz/scan",             .method = HTTP_POST, .handler = h_scan },
         { .uri = "/download/install.cmd", .method = HTTP_GET,  .handler = h_dl_cmd },

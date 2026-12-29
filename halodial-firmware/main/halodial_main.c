@@ -22,16 +22,18 @@
 #include "halodial_wiz.h"
 #include "halodial_hid.h"
 #include "halodial_web.h"
+#include "halodial_photos.h"
 
 static const char *TAG = "halodial";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "HaloDial starting (Home + WiZ Light + Media HID + Web UI)...");
+    ESP_LOGI(TAG, "HaloDial starting (Home + Photos + WiZ + Media HID + Web UI)...");
 
     ESP_ERROR_CHECK(hal_board_init());
     ESP_ERROR_CHECK(halodial_hid_init());
     ESP_ERROR_CHECK(halodial_net_init());
+    ESP_ERROR_CHECK(halodial_photos_init());
     ESP_ERROR_CHECK(halodial_wiz_init());
     ESP_ERROR_CHECK(halodial_web_init());
 
@@ -66,7 +68,8 @@ void app_main(void)
             halodial_net_start_portal();
         }
 
-        /* 3. Periodic UI refresh (250 ms for snappy bulb state updates) */
+        /* 3. Advance photo slideshow & refresh UI (250 ms) */
+        (void)halodial_photos_tick();
         int64_t t = esp_timer_get_time() / 1000;
         if ((t - last_ui_refresh_ms) >= 250) {
             last_ui_refresh_ms = t;

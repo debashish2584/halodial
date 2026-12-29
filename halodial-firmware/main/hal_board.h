@@ -33,6 +33,11 @@ bool hal_is_sleeping(void);
 /** Poll idle sleep state (call periodically from main task). */
 void hal_sleep_tick(void);
 
+/** Always-On Screen setting (default false = 25 s idle backlight sleep).
+ *  Persisted in NVS so it survives reboots. */
+void hal_set_always_on(bool enabled);
+bool hal_get_always_on(void);
+
 /** Read accumulated rotary encoder steps since last call (+CW / -CCW). */
 int32_t hal_encoder_take_delta(void);
 

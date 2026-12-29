@@ -9,6 +9,7 @@
 #include "halodial_ui.h"
 #include "halodial_wiz.h"
 #include "halodial_hid.h"
+#include "halodial_photos.h"
 #include "hal_board.h"
 
 #include <stdio.h>
@@ -54,6 +55,8 @@ static int s_media_vol_est = 50;
 static bool s_media_muted = false;
 
 /* Home widgets */
+static lv_obj_t *s_bg_photo = NULL;
+static lv_obj_t *s_bg_scrim = NULL;
 static lv_obj_t *s_lbl_time = NULL;
 static lv_obj_t *s_lbl_date = NULL;
 static lv_obj_t *s_lbl_city = NULL;
@@ -182,6 +185,21 @@ static void build_home_group(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(s_home_grp, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s_home_grp, 0, 0);
     lv_obj_clear_flag(s_home_grp, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Background photo slideshow + dark readability scrim */
+    s_bg_photo = lv_img_create(s_home_grp);
+    lv_obj_set_size(s_bg_photo, 480, 480);
+    lv_obj_center(s_bg_photo);
+    lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+
+    s_bg_scrim = lv_obj_create(s_home_grp);
+    lv_obj_set_size(s_bg_scrim, 480, 480);
+    lv_obj_center(s_bg_scrim);
+    lv_obj_set_style_border_width(s_bg_scrim, 0, 0);
+    lv_obj_set_style_bg_color(s_bg_scrim, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_bg_scrim, LV_OPA_50, 0);
+    lv_obj_clear_flag(s_bg_scrim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
 
     /* Subtle outer ambient ring */
     lv_obj_t *ring = lv_arc_create(s_home_grp);
@@ -729,6 +747,17 @@ void halodial_ui_update(const halodial_net_status_t *net,
         lv_obj_clear_flag(s_lbl_temp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_lbl_cond, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_lbl_city, LV_OBJ_FLAG_HIDDEN);
+
+        /* Update Home background photo slideshow */
+        const lv_img_dsc_t *img = halodial_photos_get_current_img();
+        if (img) {
+            lv_img_set_src(s_bg_photo, img);
+            lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
+        }
 
         if (net->time_synced) {
             time_t now = time(NULL);

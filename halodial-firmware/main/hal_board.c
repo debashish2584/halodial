@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#include "nvs.h"
 
 static const char *TAG = "hal_board";
 
@@ -55,6 +56,7 @@ static lv_indev_drv_t s_indev_drv;
 /* Backlight / sleep state */
 static uint8_t s_bl_percent = 80;
 static bool s_sleeping = false;
+static bool s_always_on = false; /* default OFF (25 s idle timeout) */
 static int64_t s_last_activity_ms = 0;
 
 /* Encoder state (updated in ISR) */
@@ -220,10 +222,37 @@ bool hal_is_sleeping(void)
 
 void hal_sleep_tick(void)
 {
+    if (s_always_on) {
+        if (s_sleeping) {
+            s_sleeping = false;
+            backlight_apply_hw(s_bl_percent > 0 ? s_bl_percent : 80);
+        }
+        return;
+    }
     if (!s_sleeping && (now_ms() - s_last_activity_ms) >= HAL_IDLE_SLEEP_MS) {
         s_sleeping = true;
         backlight_apply_hw(0);
     }
+}
+
+void hal_set_always_on(bool enabled)
+{
+    s_always_on = enabled;
+    if (enabled) {
+        hal_activity_ping();
+    }
+    nvs_handle_t h;
+    if (nvs_open("halodial", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "always_on", enabled ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "Always-On screen: %s", enabled ? "ON" : "OFF");
+}
+
+bool hal_get_always_on(void)
+{
+    return s_always_on;
 }
 
 /* ---------------- Quadrature encoder ISR ---------------- */
@@ -537,7 +566,17 @@ esp_err_t hal_board_init(void)
     ESP_RETURN_ON_ERROR(encoder_init(), TAG, "encoder init");
     xTaskCreatePinnedToCore(input_task, "input_task", 3072, NULL, 5, NULL, 0);
 
-    /* 8. Backlight on */
+    /* 8. Load Always-On setting from NVS (default OFF) & turn backlight on */
+    {
+        nvs_handle_t h;
+        uint8_t ao = 0;
+        if (nvs_open("halodial", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, "always_on", &ao) == ESP_OK) {
+                s_always_on = (ao != 0);
+            }
+            nvs_close(h);
+        }
+    }
     s_last_activity_ms = now_ms();
     s_sleeping = false;
     backlight_apply_hw(s_bl_percent);
