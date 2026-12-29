@@ -2,23 +2,29 @@
  * halodial_hid.c — TinyUSB composite HID Consumer Control + CDC ACM serial.
  *
  * Exposes:
- *   - Interface 0/1: CDC virtual COM port (keeps USB serial available)
+ *   - Interface 0/1: CDC virtual COM port (receives optional JSON Now Playing + vol)
  *   - Interface 2:   HID Consumer Control (Vol+/-, Mute, Play/Pause, Next, Prev)
  */
 #include "halodial_hid.h"
 
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "cJSON.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "tinyusb.h"
+#include "tusb_cdc_acm.h"
 #include "class/hid/hid_device.h"
 
 static const char *TAG = "halodial_hid";
 
 #define REPORT_ID_CONSUMER  1
 #define HID_QUEUE_LEN       32
+#define CDC_LINE_MAX        384
 
 enum {
     ITF_NUM_CDC = 0,
@@ -55,6 +61,11 @@ static const char *s_str_desc[] = {
 };
 
 static QueueHandle_t s_hid_queue = NULL;
+static SemaphoreHandle_t s_media_mutex = NULL;
+static halodial_media_info_t s_media = { 0 };
+
+static char s_cdc_line[CDC_LINE_MAX];
+static size_t s_cdc_len = 0;
 
 /* ---------------- Required TinyUSB HID callbacks ---------------- */
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
@@ -78,6 +89,73 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     (void)instance; (void)report_id; (void)report_type; (void)buffer; (void)bufsize;
 }
 
+/* ---------------- Cross-platform CDC JSON-line parser ---------------- */
+static void parse_media_json(const char *line)
+{
+    cJSON *root = cJSON_Parse(line);
+    if (!root) return;
+
+    cJSON *title = cJSON_GetObjectItem(root, "title");
+    cJSON *artist = cJSON_GetObjectItem(root, "artist");
+    cJSON *playing = cJSON_GetObjectItem(root, "playing");
+    cJSON *vol = cJSON_GetObjectItem(root, "vol");
+    cJSON *muted = cJSON_GetObjectItem(root, "muted");
+
+    xSemaphoreTake(s_media_mutex, portMAX_DELAY);
+    if (cJSON_IsString(title)) {
+        strncpy(s_media.title, title->valuestring, sizeof(s_media.title) - 1);
+        s_media.title[sizeof(s_media.title) - 1] = '\0';
+        s_media.valid = true;
+    }
+    if (cJSON_IsString(artist)) {
+        strncpy(s_media.artist, artist->valuestring, sizeof(s_media.artist) - 1);
+        s_media.artist[sizeof(s_media.artist) - 1] = '\0';
+    }
+    if (cJSON_IsBool(playing)) {
+        s_media.playing = cJSON_IsTrue(playing);
+    }
+    if (cJSON_IsNumber(vol)) {
+        int v = vol->valueint;
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        s_media.vol = (uint8_t)v;
+        s_media.has_vol = true;
+    }
+    if (cJSON_IsBool(muted)) {
+        s_media.muted = cJSON_IsTrue(muted);
+    }
+    s_media.updated_ms = esp_timer_get_time() / 1000;
+    xSemaphoreGive(s_media_mutex);
+
+    cJSON_Delete(root);
+}
+
+static void cdc_rx_cb(int itf, cdcacm_event_t *event)
+{
+    (void)event;
+    uint8_t rx[128];
+    size_t rx_len = 0;
+    if (tinyusb_cdcacm_read((tinyusb_cdcacm_itf_t)itf, rx, sizeof(rx), &rx_len) != ESP_OK) {
+        return;
+    }
+
+    for (size_t i = 0; i < rx_len; i++) {
+        char c = (char)rx[i];
+        if (c == '\r') continue;
+        if (c == '\n') {
+            if (s_cdc_len > 0) {
+                s_cdc_line[s_cdc_len] = '\0';
+                parse_media_json(s_cdc_line);
+                s_cdc_len = 0;
+            }
+        } else if (s_cdc_len + 1 < sizeof(s_cdc_line)) {
+            s_cdc_line[s_cdc_len++] = c;
+        } else {
+            s_cdc_len = 0; /* drop oversized line */
+        }
+    }
+}
+
 /* ---------------- Worker task ---------------- */
 static void hid_task(void *arg)
 {
@@ -89,10 +167,8 @@ static void hid_task(void *arg)
             if (!tud_mounted() || !tud_hid_ready()) {
                 continue;
             }
-            /* Press */
             tud_hid_report(REPORT_ID_CONSUMER, &usage, sizeof(usage));
             vTaskDelay(pdMS_TO_TICKS(14));
-            /* Release */
             uint16_t zero = 0;
             if (tud_mounted() && tud_hid_ready()) {
                 tud_hid_report(REPORT_ID_CONSUMER, &zero, sizeof(zero));
@@ -113,7 +189,8 @@ static void enqueue_usage(uint16_t usage)
 esp_err_t halodial_hid_init(void)
 {
     s_hid_queue = xQueueCreate(HID_QUEUE_LEN, sizeof(uint16_t));
-    if (!s_hid_queue) return ESP_ERR_NO_MEM;
+    s_media_mutex = xSemaphoreCreateMutex();
+    if (!s_hid_queue || !s_media_mutex) return ESP_ERR_NO_MEM;
 
     const tinyusb_config_t tusb_cfg = {
         .device_descriptor = NULL,
@@ -129,14 +206,36 @@ esp_err_t halodial_hid_init(void)
         return err;
     }
 
+    const tinyusb_config_cdcacm_t acm_cfg = {
+        .usb_dev = TINYUSB_USBDEV_0,
+        .cdc_port = TINYUSB_CDC_ACM_0,
+        .rx_unread_buf_sz = 512,
+        .callback_rx = cdc_rx_cb,
+        .callback_rx_wanted_char = NULL,
+        .callback_line_state_changed = NULL,
+        .callback_line_coding_changed = NULL,
+    };
+    err = tusb_cdc_acm_init(&acm_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "tusb_cdc_acm_init failed: %s (HID still active)", esp_err_to_name(err));
+    }
+
     xTaskCreatePinnedToCore(hid_task, "hid_task", 3072, NULL, 5, NULL, 1);
-    ESP_LOGI(TAG, "TinyUSB composite HID (Consumer Control) + CDC ready");
+    ESP_LOGI(TAG, "TinyUSB composite HID + CDC JSON media receiver ready");
     return ESP_OK;
 }
 
 bool halodial_hid_is_mounted(void)
 {
     return tud_mounted();
+}
+
+void halodial_hid_get_media_info(halodial_media_info_t *out)
+{
+    if (!out || !s_media_mutex) return;
+    xSemaphoreTake(s_media_mutex, portMAX_DELAY);
+    *out = s_media;
+    xSemaphoreGive(s_media_mutex);
 }
 
 void halodial_hid_volume_step(int32_t steps)

@@ -46,6 +46,7 @@ static lv_obj_t *s_media_grp = NULL;
 
 /* Media widgets */
 static lv_obj_t *s_media_arc = NULL;
+static lv_obj_t *s_media_title = NULL;
 static lv_obj_t *s_media_status = NULL;
 static lv_obj_t *s_media_vol_lbl = NULL;
 static lv_obj_t *s_media_btn_mute = NULL;
@@ -438,15 +439,21 @@ static void build_media_group(lv_obj_t *parent)
     lv_obj_remove_style(s_media_arc, NULL, LV_PART_KNOB);
     lv_obj_clear_flag(s_media_arc, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Header */
-    lv_obj_t *title = lv_label_create(s_media_grp);
-    lv_label_set_text(title, "Media & Volume");
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(title, COL_TEXT_MAIN, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 86);
+    /* Header (auto-scrolls long song titles from CDC bridge) */
+    s_media_title = lv_label_create(s_media_grp);
+    lv_label_set_text(s_media_title, "Media & Volume");
+    lv_obj_set_width(s_media_title, 280);
+    lv_obj_set_style_text_align(s_media_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_media_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_font(s_media_title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(s_media_title, COL_TEXT_MAIN, 0);
+    lv_obj_align(s_media_title, LV_ALIGN_TOP_MID, 0, 86);
 
     s_media_status = lv_label_create(s_media_grp);
     lv_label_set_text(s_media_status, "USB Ready");
+    lv_obj_set_width(s_media_status, 240);
+    lv_obj_set_style_text_align(s_media_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_media_status, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(s_media_status, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_media_status, COL_GREEN, 0);
     lv_obj_align(s_media_status, LV_ALIGN_TOP_MID, 0, 114);
@@ -682,10 +689,27 @@ void halodial_ui_update(const halodial_net_status_t *net,
         }
     }
 
-    /* Update Media USB mount status */
+    /* Update Media USB mount status & Now Playing metadata (from cross-platform CDC bridge) */
     bool usb_ok = halodial_hid_is_mounted();
-    lv_label_set_text(s_media_status, usb_ok ? "USB HID Ready" : "No USB Host");
-    lv_obj_set_style_text_color(s_media_status, usb_ok ? COL_GREEN : COL_AMBER, 0);
+    halodial_media_info_t mi;
+    halodial_hid_get_media_info(&mi);
+    if (mi.valid && mi.title[0] != '\0') {
+        lv_label_set_text(s_media_title, mi.title);
+        lv_label_set_text(s_media_status, mi.artist[0] ? mi.artist : (mi.playing ? "Playing" : "Paused"));
+        lv_obj_set_style_text_color(s_media_status, COL_TEXT_DIM, 0);
+    } else {
+        lv_label_set_text(s_media_title, "Media & Volume");
+        lv_label_set_text(s_media_status, usb_ok ? "USB HID Ready" : "No USB Host");
+        lv_obj_set_style_text_color(s_media_status, usb_ok ? COL_GREEN : COL_AMBER, 0);
+    }
+    if (mi.has_vol) {
+        s_media_vol_est = mi.vol;
+        s_media_muted = mi.muted;
+        lv_arc_set_value(s_media_arc, s_media_vol_est);
+        char vbuf[16];
+        snprintf(vbuf, sizeof(vbuf), s_media_muted ? "MUTED" : "VOL %d%%", s_media_vol_est);
+        lv_label_set_text(s_media_vol_lbl, vbuf);
+    }
     lv_obj_set_style_border_width(s_media_btn_mute, s_media_muted ? 2 : 0, 0);
     lv_obj_set_style_border_color(s_media_btn_mute, COL_AMBER, 0);
 
