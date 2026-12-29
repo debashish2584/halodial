@@ -15,6 +15,7 @@ extern "C" {
 typedef enum {
     HALODIAL_SCREEN_HOME = 0,
     HALODIAL_SCREEN_LIGHT = 1,
+    HALODIAL_SCREEN_MEDIA = 2,
 } halodial_screen_t;
 
 /** Build the round 480x480 UI screens (call while holding hal_lvgl_lock). */

@@ -8,6 +8,7 @@
  */
 #include "halodial_ui.h"
 #include "halodial_wiz.h"
+#include "halodial_hid.h"
 #include "hal_board.h"
 
 #include <stdio.h>
@@ -41,6 +42,15 @@ static lv_obj_t *s_dot_wifi = NULL;
 /* Screen containers */
 static lv_obj_t *s_home_grp = NULL;
 static lv_obj_t *s_light_grp = NULL;
+static lv_obj_t *s_media_grp = NULL;
+
+/* Media widgets */
+static lv_obj_t *s_media_arc = NULL;
+static lv_obj_t *s_media_status = NULL;
+static lv_obj_t *s_media_vol_lbl = NULL;
+static lv_obj_t *s_media_btn_mute = NULL;
+static int s_media_vol_est = 50;
+static bool s_media_muted = false;
 
 /* Home widgets */
 static lv_obj_t *s_lbl_time = NULL;
@@ -377,6 +387,127 @@ static void build_light_group(lv_obj_t *parent)
     lv_obj_add_flag(s_light_grp, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* ---------------- Media callbacks ---------------- */
+static void on_media_play_pause(lv_event_t *e)
+{
+    (void)e;
+    halodial_hid_play_pause();
+}
+
+static void on_media_prev(lv_event_t *e)
+{
+    (void)e;
+    halodial_hid_prev();
+}
+
+static void on_media_next(lv_event_t *e)
+{
+    (void)e;
+    halodial_hid_next();
+}
+
+static void on_media_mute(lv_event_t *e)
+{
+    (void)e;
+    s_media_muted = !s_media_muted;
+    halodial_hid_mute();
+}
+
+/* ---------------- Build Media / Volume HID screen ---------------- */
+static void build_media_group(lv_obj_t *parent)
+{
+    s_media_grp = lv_obj_create(parent);
+    lv_obj_set_size(s_media_grp, 480, 480);
+    lv_obj_center(s_media_grp);
+    lv_obj_set_style_bg_opa(s_media_grp, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_media_grp, 0, 0);
+    lv_obj_clear_flag(s_media_grp, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Outer volume arc (relative estimate; knob sends real HID Vol+/-) */
+    s_media_arc = lv_arc_create(s_media_grp);
+    lv_obj_set_size(s_media_arc, 456, 456);
+    lv_obj_center(s_media_arc);
+    lv_arc_set_rotation(s_media_arc, 135);
+    lv_arc_set_bg_angles(s_media_arc, 0, 270);
+    lv_arc_set_range(s_media_arc, 0, 100);
+    lv_arc_set_value(s_media_arc, s_media_vol_est);
+    lv_obj_set_style_arc_color(s_media_arc, COL_RING_TRACK, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_media_arc, COL_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_media_arc, 14, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_media_arc, 14, LV_PART_INDICATOR);
+    lv_obj_remove_style(s_media_arc, NULL, LV_PART_KNOB);
+    lv_obj_clear_flag(s_media_arc, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Header */
+    lv_obj_t *title = lv_label_create(s_media_grp);
+    lv_label_set_text(title, "Media & Volume");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, COL_TEXT_MAIN, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 86);
+
+    s_media_status = lv_label_create(s_media_grp);
+    lv_label_set_text(s_media_status, "USB Ready");
+    lv_obj_set_style_text_font(s_media_status, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_media_status, COL_GREEN, 0);
+    lv_obj_align(s_media_status, LV_ALIGN_TOP_MID, 0, 114);
+
+    /* Center Play / Pause button */
+    lv_obj_t *btn_play = lv_btn_create(s_media_grp);
+    lv_obj_set_size(btn_play, 118, 118);
+    lv_obj_set_style_radius(btn_play, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(btn_play, COL_SURFACE, 0);
+    lv_obj_set_style_border_width(btn_play, 3, 0);
+    lv_obj_set_style_border_color(btn_play, COL_ACCENT, 0);
+    lv_obj_align(btn_play, LV_ALIGN_CENTER, 0, -10);
+    lv_obj_add_event_cb(btn_play, on_media_play_pause, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *lbl_play = lv_label_create(btn_play);
+    lv_label_set_text(lbl_play, LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE);
+    lv_obj_set_style_text_font(lbl_play, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(lbl_play, COL_TEXT_MAIN, 0);
+    lv_obj_center(lbl_play);
+
+    /* Bottom transport row: Prev / Mute / Next */
+    lv_obj_t *btn_prev = lv_btn_create(s_media_grp);
+    lv_obj_set_size(btn_prev, 64, 50);
+    lv_obj_set_style_bg_color(btn_prev, COL_SURFACE, 0);
+    lv_obj_set_style_radius(btn_prev, 16, 0);
+    lv_obj_align(btn_prev, LV_ALIGN_CENTER, -96, 86);
+    lv_obj_add_event_cb(btn_prev, on_media_prev, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lp = lv_label_create(btn_prev);
+    lv_label_set_text(lp, LV_SYMBOL_PREV);
+    lv_obj_center(lp);
+
+    s_media_btn_mute = lv_btn_create(s_media_grp);
+    lv_obj_set_size(s_media_btn_mute, 78, 50);
+    lv_obj_set_style_bg_color(s_media_btn_mute, COL_SURFACE, 0);
+    lv_obj_set_style_radius(s_media_btn_mute, 16, 0);
+    lv_obj_align(s_media_btn_mute, LV_ALIGN_CENTER, 0, 86);
+    lv_obj_add_event_cb(s_media_btn_mute, on_media_mute, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lm = lv_label_create(s_media_btn_mute);
+    lv_label_set_text(lm, LV_SYMBOL_MUTE);
+    lv_obj_center(lm);
+
+    lv_obj_t *btn_next = lv_btn_create(s_media_grp);
+    lv_obj_set_size(btn_next, 64, 50);
+    lv_obj_set_style_bg_color(btn_next, COL_SURFACE, 0);
+    lv_obj_set_style_radius(btn_next, 16, 0);
+    lv_obj_align(btn_next, LV_ALIGN_CENTER, 96, 86);
+    lv_obj_add_event_cb(btn_next, on_media_next, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ln = lv_label_create(btn_next);
+    lv_label_set_text(ln, LV_SYMBOL_NEXT);
+    lv_obj_center(ln);
+
+    /* Volume label */
+    s_media_vol_lbl = lv_label_create(s_media_grp);
+    lv_label_set_text(s_media_vol_lbl, "VOL 50%");
+    lv_obj_set_style_text_font(s_media_vol_lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(s_media_vol_lbl, COL_ACCENT, 0);
+    lv_obj_align(s_media_vol_lbl, LV_ALIGN_BOTTOM_MID, 0, -48);
+
+    lv_obj_add_flag(s_media_grp, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* ---------------- Public API ---------------- */
 void halodial_ui_init(void)
 {
@@ -387,6 +518,7 @@ void halodial_ui_init(void)
 
     build_home_group(scr);
     build_light_group(scr);
+    build_media_group(scr);
 
     /* Top mode pills (tappable zone to switch screens) */
     lv_obj_t *pill_zone = lv_obj_create(scr);
@@ -425,9 +557,15 @@ void halodial_ui_set_screen(halodial_screen_t screen)
     if (s_screen == HALODIAL_SCREEN_HOME) {
         lv_obj_clear_flag(s_home_grp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_light_grp, LV_OBJ_FLAG_HIDDEN);
-    } else {
+        lv_obj_add_flag(s_media_grp, LV_OBJ_FLAG_HIDDEN);
+    } else if (s_screen == HALODIAL_SCREEN_LIGHT) {
         lv_obj_add_flag(s_home_grp, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_light_grp, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_media_grp, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_home_grp, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_light_grp, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_media_grp, LV_OBJ_FLAG_HIDDEN);
     }
     update_pills();
 }
@@ -439,7 +577,7 @@ halodial_screen_t halodial_ui_get_screen(void)
 
 void halodial_ui_next_screen(void)
 {
-    halodial_ui_set_screen(s_screen == HALODIAL_SCREEN_HOME ? HALODIAL_SCREEN_LIGHT : HALODIAL_SCREEN_HOME);
+    halodial_ui_set_screen((halodial_screen_t)(((int)s_screen + 1) % 3));
 }
 
 void halodial_ui_on_encoder(int32_t delta)
@@ -452,7 +590,7 @@ void halodial_ui_on_encoder(int32_t delta)
         if (next > 100) next = 100;
         hal_backlight_set((uint8_t)next);
         halodial_ui_show_brightness_overlay((uint8_t)next);
-    } else {
+    } else if (s_screen == HALODIAL_SCREEN_LIGHT) {
         halodial_wiz_bulb_t b;
         if (halodial_wiz_get_bulb(s_active_bulb, &b)) {
             int next = (int)b.dimming + (int)(delta * 5);
@@ -465,6 +603,17 @@ void halodial_ui_on_encoder(int32_t delta)
             lv_label_set_text(s_light_dim_lbl, buf);
             s_last_touch_ctrl_ms = esp_timer_get_time() / 1000;
         }
+    } else {
+        /* Media screen: rotary knob sends HID Vol+/- */
+        s_media_muted = false;
+        halodial_hid_volume_step(delta);
+        s_media_vol_est += (int)(delta * 2); /* Windows moves ~2% per HID step */
+        if (s_media_vol_est < 0) s_media_vol_est = 0;
+        if (s_media_vol_est > 100) s_media_vol_est = 100;
+        lv_arc_set_value(s_media_arc, s_media_vol_est);
+        char buf[16];
+        snprintf(buf, sizeof(buf), "VOL %d%%", s_media_vol_est);
+        lv_label_set_text(s_media_vol_lbl, buf);
     }
 }
 
@@ -532,6 +681,13 @@ void halodial_ui_update(const halodial_net_status_t *net,
             lv_obj_add_flag(s_lbl_badge, LV_OBJ_FLAG_HIDDEN);
         }
     }
+
+    /* Update Media USB mount status */
+    bool usb_ok = halodial_hid_is_mounted();
+    lv_label_set_text(s_media_status, usb_ok ? "USB HID Ready" : "No USB Host");
+    lv_obj_set_style_text_color(s_media_status, usb_ok ? COL_GREEN : COL_AMBER, 0);
+    lv_obj_set_style_border_width(s_media_btn_mute, s_media_muted ? 2 : 0, 0);
+    lv_obj_set_style_border_color(s_media_btn_mute, COL_AMBER, 0);
 
     /* Update Light screen */
     int cnt = halodial_wiz_get_count();

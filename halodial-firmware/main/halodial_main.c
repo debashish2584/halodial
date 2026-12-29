@@ -20,14 +20,16 @@
 #include "halodial_net.h"
 #include "halodial_ui.h"
 #include "halodial_wiz.h"
+#include "halodial_hid.h"
 
 static const char *TAG = "halodial";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "HaloDial starting (Home + WiZ Light slice)...");
+    ESP_LOGI(TAG, "HaloDial starting (Home + WiZ Light + Media HID)...");
 
     ESP_ERROR_CHECK(hal_board_init());
+    ESP_ERROR_CHECK(halodial_hid_init());
     ESP_ERROR_CHECK(halodial_net_init());
     ESP_ERROR_CHECK(halodial_wiz_init());
 
