@@ -48,7 +48,14 @@ def find_halodial_port() -> str | None:
 
 def _run(cmd: list[str], timeout: float = 2.0) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+        }
+        if platform.system() == "Windows":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        r = subprocess.run(cmd, **kwargs)
         return r.stdout.strip() if r.returncode == 0 else ""
     except Exception:
         return ""
