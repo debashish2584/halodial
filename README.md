@@ -2,6 +2,8 @@
 
 **Open-source standalone wireless desk controller** — a 480×480 round touch display + rotary dial that lives on your desk and controls your lights, media, photos, and time. **No cloud, no hub.**
 
+🌐 **Live Website & Interactive Simulator:** [debashish2584.github.io/halodial](https://debashish2584.github.io/halodial/)
+
 | | |
 |---|---|
 | Core board | Elecrow CrowPanel 2.1" Rotary Display (`ESP32-S3R8`, 8 MB PSRAM, 16 MB flash, 480×480 round IPS) |
