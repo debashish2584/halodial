@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HaloDial — Open-Source Rotary Desk Controller</title>
+  <meta name="description" content="HaloDial v2.0 — an open-source standalone 480×480 round touch & rotary desk controller for smart lights, USB media, multilingual Now Playing, Pomodoro focus, and photos. No cloud, no hub." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <!-- Navigation -->
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#" class="brand" aria-label="HaloDial Home">
+        Halodial<span class="brand-dot" aria-hidden="true"></span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#ux-v2">UX v2.0</a>
+        <a href="#multilingual">Multilingual</a>
+        <a href="#hardware">Hardware &amp; CAD</a>
+        <a href="#quickstart">Quick Start</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-secondary btn-sm" href="#quickstart">Install Bridge</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/debashish2584/halodial" target="_blank" rel="noopener">GitHub Repo</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero + Live Interactive Simulator -->
+    <section class="hero" id="simulator">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge">
+            <span class="badge-pulse" aria-hidden="true"></span>
+            HaloDial v2.0 · Open Source · Zero Cloud
+          </div>
+          <h1>
+            A tactile luminous dial for your <span class="gradient-text">lights, music &amp; focus.</span>
+          </h1>
+          <p class="hero-lead">
+            A standalone 480×480 round touch &amp; rotary desk controller built on ESP32-S3. Control local Philips WiZ lights, driverless USB-C media &amp; volume with real native-script song titles, Pomodoro focus sessions, and photo slideshows — completely hub-free.
+          </p>
+          <div class="hero-ctas">
+            <a href="#quickstart" class="btn btn-primary">Get Started &amp; Install</a>
+            <a href="#ux-v2" class="btn btn-secondary">Explore v2.0 Screens</a>
+            <a href="https://github.com/debashish2584/halodial" target="_blank" rel="noopener" class="btn btn-secondary">View Source</a>
+          </div>
+          <div class="hero-metrics">
+            <div>
+              <div class="metric-val">480×480 IPS</div>
+              <div class="metric-lbl">2.1" Round Touch + Rotary</div>
+            </div>
+            <div>
+              <div class="metric-val">&lt; 5 ms Sync</div>
+              <div class="metric-lbl">Event-Driven Core Audio</div>
+            </div>
+            <div>
+              <div class="metric-val">100% Local</div>
+              <div class="metric-lbl">No Cloud · No Hub</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Interactive Dial -->
+        <div class="sim-stage">
+          <div class="dial-bezel" id="dialBezel" title="Scroll or drag to twist the dial; tap screen to interact">
+            <div class="dial-screen-wrap">
+              <canvas id="dialCanvas" width="480" height="480" aria-label="Interactive HaloDial v2.0 Simulator"></canvas>
+            </div>
+          </div>
+          <div class="sim-controls" role="group" aria-label="Switch Simulator Screen">
+            <button class="sim-chip boot-btn" id="replayBootBtn" type="button">↻ Replay Boot</button>
+            <button class="sim-chip active" data-screen="0" type="button">Home</button>
+            <button class="sim-chip" data-screen="1" type="button">Light</button>
+            <button class="sim-chip" data-screen="2" type="button">Media</button>
+            <button class="sim-chip" data-screen="3" type="button">Focus</button>
+            <button class="sim-chip" data-screen="4" type="button">Settings</button>
+            <button class="sim-chip" id="cycleLangBtn" type="button">🌐 Switch Script</button>
+          </div>
+          <p class="sim-hint">
+            Interactive preview: <strong>scroll or drag</strong> the ring to twist the dial, <strong>tap</strong> screen controls, or replay the 2.4 s neon boot animation.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Pillars -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Built for the Desk</div>
+          <h2>Five purposeful screens, one precision knob.</h2>
+          <p>Designed as a clean minimalist desk instrument — zero watch ticks, zero clutter, and instant physical feedback.</p>
+        </div>
+        <div class="pillars">
+          <article class="card">
+            <div class="card-icon">⏱</div>
+            <h3>Clean Luminous Home</h3>
+            <p>92 px tabular clock, pre-vignetted 20-photo slideshow, weather complication pill with 8 WMO icons, live Now Playing pill, and instant master volume on the dial.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon">💡</div>
+            <h3>Local WiZ Lighting</h3>
+            <p>Direct LAN UDP discovery &amp; MAC-keyed bulb naming. Ambient Aura glow rings, 1-tap Focus / Cozy / Sunset / Night presets, RGB wheel, and 2200–6500 K slider.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon">🎵</div>
+            <h3>Driverless USB Media</h3>
+            <p>Composite TinyUSB HID + CDC + virtual <code>HALODIAL</code> installer drive. Instant Windows/macOS/Linux volume control with event-driven volume sync &amp; native-script titles.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon">🍅</div>
+            <h3>Focus &amp; Quick Settings</h3>
+            <p>Monotonic 1–60 min Pomodoro timer that wakes and gently pulses the backlight on completion, plus a Settings screen where the dial adjusts gamma-smooth screen brightness.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- UX v2.0 Visual Gallery -->
+    <section class="section" id="ux-v2">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">HaloDial v2.0 · Clean Luminous Dial</div>
+          <h2>Every pixel engineered for a 480×480 circular IPS panel.</h2>
+          <p>Click any screen preview below to inspect full resolution.</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="gallery-card full" data-lightbox data-caption="Signature 2.4 s Neon Boot Sequence — neon-cyan ring sweep, neon-blue Halodial write-on, and 360° orbiting neon-orange dot stopping cleanly after l.">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/06_boot_animation_sequence.png" alt="HaloDial v2.0 neon boot animation sequence" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>Signature Neon Boot Animation</h3>
+              <p>Runs while Wi-Fi and TinyUSB initialize in the background on Core 0, then frees 100% of boot DIRAM before handing off to the 5-screen UI.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Home Screen — 92 px tabular clock, pre-vignetted photo background, weather pill, and toggleable Now Playing pill. Dial controls Master Volume.">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/01_home_horology_photo.png" alt="HaloDial Home screen with clock, weather, photo vignette and Now Playing pill" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>1. Home · Clock, Weather &amp; Photos</h3>
+              <p>Pre-composited radial photo vignette for zero runtime scrim cost, live Geo-IP weather pill, and Home Now Playing pill.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Light Screen — Ambient Aura concentric glow rings, live % + ON inside center power orb, notched 270° dimming arc, and 1-tap WiZ presets.">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/02_light_ambient_aura.png" alt="HaloDial Light screen with Ambient Aura and WiZ presets" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>2. Light · Ambient Aura &amp; Presets</h3>
+              <p>Concentric aura scales with live dimming; tap Focus, Cozy, Sunset, or Night for instant local UDP WiZ scenes.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Media Screen — Turntable Pulse dynamic Play/Pause orb, fixed-size breathing cyan halo, 7 Hz 3-bar EQ, and notched 270° volume arc.">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/03_media_vinyl_pulse.png" alt="HaloDial Media screen with Turntable Pulse and volume arc" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>3. Media · Turntable Pulse</h3>
+              <p>Dynamic Play/Pause orb with breathing halo, animated mini EQ, and 10 ms fast-path volume sync with 350 ms settle guard.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card wide" data-lightbox data-caption="Transient 1.2 s Full-Focus Volume HUD (shared across Home & Media) and Pomodoro Focus Timer screen (1–60 min).">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/04_kinetic_hud_and_focus.png" alt="HaloDial Volume HUD overlay and Pomodoro Focus Timer screen" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>4. Volume HUD &amp; Focus Pomodoro Timer</h3>
+              <p>Twisting the dial on Home or Media invokes a crisp 1.2 s Volume HUD. Focus mode runs on monotonic <code>esp_timer</code> and pulses the backlight 3× when done.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Settings & Quick Actions 5th screen (also accessible via 900 ms long-press) — dial controls Screen Brightness (5–100%), Sleep Now, Always On, Home Media toggle, Web QR, and 2-tap Wi-Fi Setup.">
+            <div class="gallery-img-wrap">
+              <img src="assets/ui/05_setup_qr_and_quick_menu.png" alt="HaloDial Settings screen and lazy Web QR popup" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>5. Settings &amp; Lazy Web QR</h3>
+              <p>Dial adjusts gamma-2.2 LEDC brightness. Web QR code is lazily created on tap and freed on close for zero idle DIRAM.</p>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Native-Script Multilingual Media Engine -->
+    <section class="section" id="multilingual">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Native-Script Typography · Zero Flash Bloat</div>
+          <h2>Real multilingual song titles across Windows, macOS &amp; Linux.</h2>
+          <p>Instead of shipping 15 MB of CJK/Indic font tables on an ESP32, the host media bridge renders complex-script titles using your OS's native text shaper into compact 4-bpp alpha strips over USB CDC.</p>
+        </div>
+
+        <div class="ml-grid">
+          <div class="card">
+            <h3>Supported Native Scripts &amp; Automatic Fallback</h3>
+            <p style="margin-bottom: 16px;">Every complex script renders with real conjuncts, ligatures, and diacritics — plus raw UTF-8 on the router-style Web Dashboard.</p>
+            <div class="script-pills">
+              <div class="script-tile">
+                <span class="script-lang">Malayalam</span>
+                <span class="script-native">തുള്ളാൻ തുടങ്ങിക്കോ..</span>
+                <span class="script-sub">Fallback: Thullan Thudangikko..</span>
+              </div>
+              <div class="script-tile">
+                <span class="script-lang">Hindi · Devanagari</span>
+                <span class="script-native">केसरिया तेरा इश्क़ है पिया</span>
+                <span class="script-sub">Fallback: Kesariya Tera Ishq Hai Piya</span>
+              </div>
+              <div class="script-tile">
+                <span class="script-lang">Japanese · Kana/Kanji</span>
+                <span class="script-native">夜に駆ける · YOASOBI</span>
+                <span class="script-sub">DirectWrite / CoreText / PangoCairo</span>
+              </div>
+              <div class="script-tile">
+                <span class="script-lang">Korean · Hangul</span>
+                <span class="script-native">봄날 · 방탄소년단</span>
+                <span class="script-sub">Fallback: Bomnal · Bangtansonyeondan</span>
+              </div>
+              <div class="script-tile">
+                <span class="script-lang">Bengali / Tamil / Telugu</span>
+                <span class="script-native">আমার সোনার বাংলা · தமிழ்</span>
+                <span class="script-sub">Full Brahmic Unicode support</span>
+              </div>
+              <div class="script-tile">
+                <span class="script-lang">Arabic / Cyrillic / Emoji</span>
+                <span class="script-native">حبيبي يا نور العين · 🎶</span>
+                <span class="script-sub">Zero "???" tofu characters ever</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>How the 4-bpp Alpha Strip Pipeline Works</h3>
+            <p>Lightweight, tear-free, and zero extra dependencies on Windows and macOS:</p>
+            <ul class="arch-list">
+              <li><span class="arch-check">✓</span><span><strong>Windows:</strong> Native WPF <strong>DirectWrite</strong> inside the persistent hidden STA worker (<code>~180 ms</code> on track change only, 0% idle CPU).</span></li>
+              <li><span class="arch-check">✓</span><span><strong>macOS &amp; Linux:</strong> Native <strong>AppKit/CoreText</strong> via built-in JXA on macOS and <strong>PangoCairo/HarfBuzz</strong> on Linux, with a built-in zero-dependency phonetic romanizer fallback.</span></li>
+              <li><span class="arch-check">✓</span><span><strong>ESP32-S3 Double-Buffered PSRAM:</strong> 4 slots × 2 × 4 KB in 8 MB OPI PSRAM decoded via <code>mbedtls_base64_decode</code> and rendered natively as <code>LV_IMG_CF_ALPHA_4BIT</code>.</span></li>
+              <li><span class="arch-check">✓</span><span><strong>Instant Volume Priority:</strong> Small JSON metadata &amp; Core Audio volume packets always transmit first (&lt;1 ms) before paced 512 B image strips.</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hardware & Parametric CAD Enclosure -->
+    <section class="section" id="hardware">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Open Hardware · CERN-OHL-P v2</div>
+          <h2>Parametric 3D-printable enclosure, verified to 0.0000 mm³ interference.</h2>
+          <p>Engineered in Python with <code>build123d</code> (OpenCASCADE B-Rep) for the Elecrow CrowPanel 2.1" Rotary Display — 100% support-free and steel-ballasted for rock-solid one-handed rotation and face clicks.</p>
+        </div>
+
+        <div class="cad-grid">
+          <figure class="gallery-card" data-lightbox data-caption="Assembled HaloDial desk stand — ergonomic 42.0° display tilt, flush rear USB-C port, and 324 g steel-ballasted plinth.">
+            <div class="gallery-img-wrap">
+              <img src="assets/enclosure/01_assembled_hero_4view.png" alt="HaloDial parametric enclosure 4-view assembled render" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>Ergonomic 42° Desk Stand</h3>
+              <p>Aligns the round IPS display with seated eye gaze and directs face-click forces through the weighted base (2.55× tipping safety factor).</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Midplane B-Rep cross-section showing 3.90 mm zero-bind rotary collar clearance, internal MX1.25 cable channel, and 2× DIN 9021 M20 steel washer ballast.">
+            <div class="gallery-img-wrap">
+              <img src="assets/enclosure/02_midplane_cross_section.png" alt="HaloDial enclosure midplane cross-section render" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>Zero-Bind Internal Metrology</h3>
+              <p>3.90 mm axial air gap behind the Ø79 mm rotary head, straight M3 hex-driver tunnels, and SIM-pin RESET/BOOT access holes.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox data-caption="Exploded 3-part assembly and zero-support Z=0 print bed layout (Stand Body, Baseplate, USB-C Clamp).">
+            <div class="gallery-img-wrap">
+              <img src="assets/enclosure/03_exploded_assembly_and_print_bed.png" alt="HaloDial enclosure exploded assembly and support-free print bed" loading="lazy" />
+            </div>
+            <figcaption class="gallery-meta">
+              <h3>3 Parts · 0% Supports</h3>
+              <p>Prints flat in PETG or PLA+ with zero support material. Includes flush rear 7Semi CB-10112 USB-C breakout clamp.</p>
+            </figcaption>
+          </figure>
+        </div>
+
+        <div class="spec-grid">
+          <div class="card">
+            <h3>Electronics &amp; Firmware Stack</h3>
+            <table class="spec-table">
+              <tr><th>Core Display</th><td>Elecrow CrowPanel 2.1" Rotary (<code>ESP32-S3R8</code>)</td></tr>
+              <tr><th>Memory</th><td>8 MB OPI PSRAM · 16 MB Flash (4 MB SPIFFS Photos)</td></tr>
+              <tr><th>Panel &amp; Input</th><td>480×480 ST7701S RGB IPS · CST816S Touch · EC28A Encoder</td></tr>
+              <tr><th>Firmware</th><td>ESP-IDF v5.3.2 (C) · LVGL v8.3.11 · TinyUSB · <code>esp_jpeg</code></td></tr>
+              <tr><th>USB Composite</th><td>HID Consumer Control + CDC JSON + 32 KB FAT12 MSC Drive</td></tr>
+              <tr><th>Web Dashboard</th><td>Built-in router UI at <code>http://&lt;device-ip&gt;/</code> + <code>/api/status</code></td></tr>
+            </table>
+          </div>
+
+          <div class="card">
+            <h3>Enclosure Mechanical Specs</h3>
+            <table class="spec-table">
+              <tr><th>CAD Kernel</th><td><code>build123d</code> (OpenCASCADE B-Rep, parametric Python)</td></tr>
+              <tr><th>Display Tilt</th><td>42.0° glass tilt · 18.88 mm minimum finger clearance</td></tr>
+              <tr><th>Assembled Mass</th><td>324.0 g (with 2× DIN 9021 M20 steel fender washers)</td></tr>
+              <tr><th>Rear USB-C</th><td>7Semi <code>CB-10112</code> breakout + 4-pin MX1.25 harness</td></tr>
+              <tr><th>Hardware</th><td>3× M3×8 mm · 6× M2.5 heat-set inserts &amp; screws · 2 mm silicone pad</td></tr>
+              <tr><th>Print Profile</th><td>PETG / PLA+ · 0.20 mm layers · 4 walls · 30% gyroid · 0% supports</td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start & Downloads -->
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="eyebrow">Plug &amp; Play · Open Source</div>
+          <h2>Install the media bridge or build from source.</h2>
+          <p>Clock, weather, WiZ lighting, and USB volume/play/pause work driverless out of the box. Run the optional bridge once for live multilingual song titles and exact volume % sync.</p>
+        </div>
+
+        <div class="setup-grid">
+          <div class="card">
+            <h3>1. Companion Media Bridge (Windows · macOS · Linux)</h3>
+            <p>Consent-based one-click installers are built right into HaloDial's virtual <code>HALODIAL</code> USB drive, or download the latest directly from GitHub:</p>
+            <div class="dl-row">
+              <a class="btn btn-primary btn-sm" href="https://raw.githubusercontent.com/debashish2584/halodial/main/tools/Install-HaloDial-Windows.cmd" download>Download Windows (.cmd)</a>
+              <a class="btn btn-secondary btn-sm" href="https://raw.githubusercontent.com/debashish2584/halodial/main/tools/Install-HaloDial-Mac-Linux.sh" download>Download macOS / Linux (.sh)</a>
+            </div>
+            <div class="code-block">
+              <button class="copy-btn" data-copy="cmdMacLinux" type="button">Copy</button>
+              <pre id="cmdMacLinux"># macOS / Linux one-line install
+curl -fsSL https://raw.githubusercontent.com/debashish2584/halodial/main/tools/Install-HaloDial-Mac-Linux.sh | bash</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>2. Build &amp; Flash Firmware (ESP-IDF v5.3.2)</h3>
+            <p>Clone the repository, compile with ESP-IDF v5.3.2, hold <strong>BOOT</strong> + tap <strong>RESET</strong> to enter USB download mode, and flash:</p>
+            <div class="code-block">
+              <button class="copy-btn" data-copy="cmdBuild" type="button">Copy</button>
+              <pre id="cmdBuild">git clone https://github.com/debashish2584/halodial.git
+cd halodial/halodial-firmware
+idf.py build
+idf.py -p COM6 flash   # then tap RESET once</pre>
+            </div>
+            <div class="dl-row">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/debashish2584/halodial/blob/main/docs/ENV_SETUP.md" target="_blank" rel="noopener">Environment Guide</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/debashish2584/halodial/blob/main/docs/DESIGN.md" target="_blank" rel="noopener">System Architecture</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/debashish2584/halodial/tree/main/halodial-enclosure" target="_blank" rel="noopener">CAD &amp; STL Files</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text);">Halodial<span style="color: var(--orange);">.</span></strong>
+        &nbsp;— Open-source firmware (<a href="https://github.com/debashish2584/halodial/blob/main/halodial-firmware/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>) &amp; parametric enclosure (<a href="https://github.com/debashish2584/halodial/blob/main/halodial-enclosure/LICENSE.md" target="_blank" rel="noopener">CERN-OHL-P v2</a>).
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/debashish2584/halodial" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/debashish2584/halodial/blob/main/docs/ux-v2/UX_V2_PROPOSAL.md" target="_blank" rel="noopener">UX v2.0 Spec</a>
+        <a href="https://github.com/debashish2584/halodial/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener">Decisions</a>
+        <a href="https://github.com/debashish2584/halodial/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener">Roadmap</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button class="lightbox-close" id="lightboxClose" type="button" aria-label="Close preview">×</button>
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="" />
+      <p class="lightbox-caption" id="lightboxCap"></p>
+    </div>
+  </div>
+
+  <script src="simulator.js"></script>
+</body>
+</html>
