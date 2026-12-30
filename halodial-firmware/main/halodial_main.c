@@ -1,14 +1,16 @@
 /*
- * halodial_main.c — HaloDial v1.0 firmware entry point.
+ * halodial_main.c — HaloDial v2.0 firmware entry point.
  *
- * Active slices:
- *   Pill 1 (Home):  Clock + date + weather (auto Geo-IP, SNTP, Open-Meteo)
- *   Pill 2 (Light): Local Philips WiZ smart light control (UDP :38899)
+ * 5-Screen Clean Luminous Dial:
+ *   1. Home     — 92 px clock + weather pill + photo slideshow + Now Playing (Dial = Volume)
+ *   2. Light    — Ambient Aura WiZ control + 1-tap presets (Dial = Bulb Dimming)
+ *   3. Media    — Turntable Pulse USB HID + event-driven CDC sync (Dial = Volume)
+ *   4. Focus    — Pomodoro timer 1-60 min (Dial = Duration when idle/paused)
+ *   5. Settings — Quick Actions + Web QR (Dial = Screen Brightness)
  *
  * Controls:
- *   - Short press / tap top pills: Cycle Home <-> Light
- *   - Twist knob:  Home = screen brightness | Light = bulb dimming (10-100%)
- *   - Hold 3 s:    Reopen HaloDial-Setup Wi-Fi captive portal
+ *   - Short press / Swipe L/R / Tap top pills : Cycle screens
+ *   - Long press (900 ms)                     : Jump to Settings & Quick Actions (or return)
  */
 #include <stdint.h>
 #include "freertos/FreeRTOS.h"
@@ -17,6 +19,7 @@
 #include "esp_timer.h"
 
 #include "hal_board.h"
+#include "halodial_boot.h"
 #include "halodial_net.h"
 #include "halodial_ui.h"
 #include "halodial_wiz.h"
@@ -28,7 +31,7 @@ static const char *TAG = "halodial";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "HaloDial starting (Home + Photos + WiZ + Media HID + Web UI)...");
+    ESP_LOGI(TAG, "HaloDial v2.0 starting (Neon Boot + 5-Screen Clean Luminous Dial)...");
 
     ESP_ERROR_CHECK(hal_board_init());
     ESP_ERROR_CHECK(halodial_hid_init());
@@ -37,10 +40,9 @@ void app_main(void)
     ESP_ERROR_CHECK(halodial_wiz_init());
     ESP_ERROR_CHECK(halodial_web_init());
 
-    if (hal_lvgl_lock(1000)) {
-        halodial_ui_init();
-        hal_lvgl_unlock();
-    }
+    /* Play signature 2.4 s neon boot animation while Wi-Fi/USB initialize on Core 0,
+     * then build main 5-screen UI and free 100% of boot screen RAM. */
+    halodial_boot_play(halodial_ui_init);
 
     int64_t last_ui_refresh_ms = 0;
     halodial_net_status_t net;
@@ -56,7 +58,7 @@ void app_main(void)
             }
         }
 
-        /* 2. Short press cycles screens; 3 s hold opens setup portal */
+        /* 2. Short press cycles screens; 900 ms long-press jumps to Settings & Quick Actions */
         if (hal_button_take_press()) {
             if (hal_lvgl_lock(50)) {
                 halodial_ui_next_screen();
@@ -64,11 +66,14 @@ void app_main(void)
             }
         }
         if (hal_button_take_long_press()) {
-            ESP_LOGI(TAG, "3s hold detected — opening HaloDial-Setup portal");
-            halodial_net_start_portal();
+            ESP_LOGI(TAG, "Long-press detected — toggling Settings & Quick Actions");
+            if (hal_lvgl_lock(50)) {
+                halodial_ui_toggle_settings();
+                hal_lvgl_unlock();
+            }
         }
 
-        /* 3. Advance photo slideshow & refresh UI (250 ms) */
+        /* 3. Advance photo slideshow & refresh slow UI (250 ms) */
         (void)halodial_photos_tick();
         int64_t t = esp_timer_get_time() / 1000;
         if ((t - last_ui_refresh_ms) >= 250) {
@@ -81,7 +86,7 @@ void app_main(void)
             }
         }
 
-        /* 4. Idle sleep & LVGL tick */
+        /* 4. Gamma backlight ramp / idle sleep & 10 ms fast UI tick */
         hal_sleep_tick();
         if (hal_lvgl_lock(50)) {
             halodial_ui_tick();

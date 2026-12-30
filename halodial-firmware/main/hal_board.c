@@ -26,8 +26,11 @@ static const char *TAG = "hal_board";
 /* Idle sleep timeout (DESIGN.md: 25 s backlight timeout) */
 #define HAL_IDLE_SLEEP_MS       25000
 #define HAL_BTN_DEBOUNCE_MS     45
-#define HAL_BTN_LONG_PRESS_MS   3000
+#define HAL_BTN_LONG_PRESS_MS   900
 #define HAL_SPIN_SUPPRESS_MS    150
+#define HAL_BL_FADE_MS          250
+#define HAL_BL_PULSE_MS         500
+#define HAL_SLEEP_GUARD_MS      400
 
 /* LEDC backlight PWM (~19.5 kHz, 10-bit) */
 #define BL_LEDC_TIMER           LEDC_TIMER_0
@@ -53,11 +56,40 @@ static lv_disp_draw_buf_t s_disp_buf;
 static lv_disp_drv_t s_disp_drv;
 static lv_indev_drv_t s_indev_drv;
 
-/* Backlight / sleep state */
+/* Gamma-2.2 10-bit LEDC duty LUT (round(1023 * (p/100)^2.2), floor >= 4 for p=1..100) */
+static const uint16_t s_gamma_lut[101] = {
+       0,    4,    4,    4,    4,    4,    4,    4,    4,    5,
+       6,    8,   10,   11,   14,   16,   18,   21,   24,   26,
+      30,   33,   37,   40,   44,   48,   53,   57,   62,   67,
+      72,   78,   83,   89,   95,  102,  108,  115,  122,  129,
+     136,  144,  152,  160,  168,  177,  185,  194,  204,  213,
+     223,  233,  243,  253,  264,  275,  286,  297,  309,  320,
+     333,  345,  357,  370,  383,  397,  410,  424,  438,  452,
+     467,  482,  497,  512,  527,  543,  559,  576,  592,  609,
+     626,  643,  661,  679,  697,  715,  734,  753,  772,  792,
+     811,  831,  852,  872,  893,  914,  935,  957,  979, 1001,
+    1023
+};
+
+/* Backlight / sleep / fade / pulse state */
+static portMUX_TYPE s_bl_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_bl_percent = 80;
-static bool s_sleeping = false;
-static bool s_always_on = false; /* default OFF (25 s idle timeout) */
+static volatile bool s_sleeping = false;
+static bool s_always_on = false;        /* default OFF (25 s idle timeout) */
+static bool s_home_now_playing = true;  /* default ON */
 static int64_t s_last_activity_ms = 0;
+static int64_t s_sleep_guard_until_ms = 0;
+static float s_bl_cur = 0.0f;
+static float s_bl_start = 0.0f;
+static float s_bl_target = 0.0f;
+static int64_t s_bl_ramp_start_ms = 0;
+static int32_t s_bl_ramp_dur_ms = 0;
+static bool s_bl_ease_out = true;
+static uint8_t s_pulse_rem = 0;
+static int64_t s_pulse_start_ms = 0;
+static float s_pulse_hi = 80.0f;
+static float s_pulse_lo = 25.0f;
+static uint16_t s_bl_last_duty = 0xFFFF;
 
 /* Encoder state (updated in ISR) */
 static portMUX_TYPE s_enc_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -160,10 +192,23 @@ static void st7701_send_init_sequence(void)
 }
 
 /* ---------------- Backlight PWM ---------------- */
-static void backlight_apply_hw(uint8_t percent)
+static uint16_t gamma_duty_interp(float pct)
 {
-    if (percent > 100) percent = 100;
-    uint32_t duty = (BL_LEDC_MAX_DUTY * percent) / 100;
+    if (pct <= 0.0f) return 0;
+    if (pct >= 100.0f) return s_gamma_lut[100];
+    int idx = (int)pct;
+    float frac = pct - (float)idx;
+    float d = (float)s_gamma_lut[idx] + frac * (float)(s_gamma_lut[idx + 1] - s_gamma_lut[idx]);
+    uint16_t duty = (uint16_t)(d + 0.5f);
+    if (duty > BL_LEDC_MAX_DUTY) duty = BL_LEDC_MAX_DUTY;
+    return duty;
+}
+
+static void backlight_apply_duty(uint16_t duty)
+{
+    if (duty > BL_LEDC_MAX_DUTY) duty = BL_LEDC_MAX_DUTY;
+    if (duty == s_bl_last_duty) return;
+    s_bl_last_duty = duty;
     ledc_set_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL, duty);
     ledc_update_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL);
 }
@@ -189,15 +234,30 @@ static esp_err_t backlight_init(void)
         .hpoint = 0,
     };
     ESP_RETURN_ON_ERROR(ledc_channel_config(&ch_cfg), TAG, "ledc channel");
+    s_bl_last_duty = 0;
     return ESP_OK;
 }
 
 void hal_backlight_set(uint8_t percent)
 {
     if (percent > 100) percent = 100;
+    bool apply_now = false;
+    uint16_t duty = 0;
+
+    portENTER_CRITICAL(&s_bl_mux);
     s_bl_percent = percent;
+    s_bl_ramp_dur_ms = 0;
+    s_pulse_rem = 0;
     if (!s_sleeping) {
-        backlight_apply_hw(s_bl_percent);
+        s_bl_cur = (float)percent;
+        s_bl_target = (float)percent;
+        duty = s_gamma_lut[percent];
+        apply_now = true;
+    }
+    portEXIT_CRITICAL(&s_bl_mux);
+
+    if (apply_now) {
+        backlight_apply_duty(duty);
     }
 }
 
@@ -208,11 +268,64 @@ uint8_t hal_backlight_get(void)
 
 void hal_activity_ping(void)
 {
-    s_last_activity_ms = now_ms();
-    if (s_sleeping) {
-        s_sleeping = false;
-        backlight_apply_hw(s_bl_percent > 0 ? s_bl_percent : 80);
+    int64_t now = now_ms();
+    portENTER_CRITICAL(&s_bl_mux);
+    if (now < s_sleep_guard_until_ms) {
+        portEXIT_CRITICAL(&s_bl_mux);
+        return;
     }
+    s_last_activity_ms = now;
+    if (s_sleeping || (s_bl_ramp_dur_ms > 0 && s_bl_target <= 0.0f)) {
+        float wake_pct = (s_bl_percent > 0) ? (float)s_bl_percent : 80.0f;
+        s_sleeping = false;
+        s_bl_start = s_bl_cur;
+        s_bl_target = wake_pct;
+        s_bl_ramp_start_ms = now;
+        s_bl_ramp_dur_ms = HAL_BL_FADE_MS;
+        s_bl_ease_out = true;
+    }
+    portEXIT_CRITICAL(&s_bl_mux);
+}
+
+void hal_sleep_now(void)
+{
+    int64_t now = now_ms();
+    portENTER_CRITICAL(&s_bl_mux);
+    s_sleeping = true;
+    s_sleep_guard_until_ms = now + HAL_SLEEP_GUARD_MS;
+    s_pulse_rem = 0;
+    s_bl_start = s_bl_cur;
+    s_bl_target = 0.0f;
+    s_bl_ramp_start_ms = now;
+    s_bl_ramp_dur_ms = HAL_BL_FADE_MS;
+    s_bl_ease_out = false;
+    portEXIT_CRITICAL(&s_bl_mux);
+}
+
+void hal_pulse_backlight(uint8_t count)
+{
+    if (count == 0) return;
+    int64_t now = now_ms();
+    portENTER_CRITICAL(&s_bl_mux);
+    s_last_activity_ms = now;
+    s_sleep_guard_until_ms = 0;
+    float hi = (s_bl_percent > 0) ? (float)s_bl_percent : 80.0f;
+    float lo = (hi > 30.0f) ? 25.0f : ((hi > 10.0f) ? 5.0f : 60.0f);
+    s_pulse_hi = hi;
+    s_pulse_lo = lo;
+    s_pulse_rem = count;
+    if (s_sleeping || s_bl_cur < hi - 1.0f) {
+        s_sleeping = false;
+        s_bl_start = s_bl_cur;
+        s_bl_target = hi;
+        s_bl_ramp_start_ms = now;
+        s_bl_ramp_dur_ms = HAL_BL_FADE_MS;
+        s_bl_ease_out = true;
+    } else {
+        s_bl_ramp_dur_ms = 0;
+        s_pulse_start_ms = now;
+    }
+    portEXIT_CRITICAL(&s_bl_mux);
 }
 
 bool hal_is_sleeping(void)
@@ -222,16 +335,69 @@ bool hal_is_sleeping(void)
 
 void hal_sleep_tick(void)
 {
-    if (s_always_on) {
-        if (s_sleeping) {
-            s_sleeping = false;
-            backlight_apply_hw(s_bl_percent > 0 ? s_bl_percent : 80);
-        }
-        return;
-    }
-    if (!s_sleeping && (now_ms() - s_last_activity_ms) >= HAL_IDLE_SLEEP_MS) {
+    int64_t now = now_ms();
+    bool need_apply = false;
+    float apply_pct = 0.0f;
+
+    portENTER_CRITICAL(&s_bl_mux);
+
+    /* 1. Check idle sleep timeout (disabled when Always-On is enabled) */
+    if (!s_always_on && !s_sleeping && s_pulse_rem == 0 &&
+        (now - s_last_activity_ms) >= HAL_IDLE_SLEEP_MS) {
         s_sleeping = true;
-        backlight_apply_hw(0);
+        s_bl_start = s_bl_cur;
+        s_bl_target = 0.0f;
+        s_bl_ramp_start_ms = now;
+        s_bl_ramp_dur_ms = HAL_BL_FADE_MS;
+        s_bl_ease_out = false;
+    }
+
+    /* 2. Step active 250 ms gamma-2.2 fade ramp */
+    if (s_bl_ramp_dur_ms > 0) {
+        int64_t elapsed = now - s_bl_ramp_start_ms;
+        if (elapsed >= s_bl_ramp_dur_ms) {
+            s_bl_cur = s_bl_target;
+            s_bl_ramp_dur_ms = 0;
+            if (s_pulse_rem > 0) {
+                s_pulse_start_ms = now;
+            }
+        } else if (elapsed > 0) {
+            float t = (float)elapsed / (float)s_bl_ramp_dur_ms;
+            float e;
+            if (s_bl_ease_out) {
+                float inv = 1.0f - t;
+                e = 1.0f - inv * inv * inv; /* cubic ease-out on wake */
+            } else {
+                e = t * t * (3.0f - 2.0f * t); /* smoothstep ease-in-out on sleep */
+            }
+            s_bl_cur = s_bl_start + (s_bl_target - s_bl_start) * e;
+        }
+        apply_pct = s_bl_cur;
+        need_apply = true;
+    } else if (s_pulse_rem > 0) {
+        /* 3. Step gentle non-blocking focus timer completion pulses */
+        int64_t elapsed = now - s_pulse_start_ms;
+        while (elapsed >= HAL_BL_PULSE_MS && s_pulse_rem > 0) {
+            s_pulse_rem--;
+            s_pulse_start_ms += HAL_BL_PULSE_MS;
+            elapsed -= HAL_BL_PULSE_MS;
+        }
+        if (s_pulse_rem == 0) {
+            s_bl_cur = s_pulse_hi;
+        } else {
+            float t = (elapsed > 0) ? ((float)elapsed / (float)HAL_BL_PULSE_MS) : 0.0f;
+            float u = (t < 0.5f) ? (t * 2.0f) : ((1.0f - t) * 2.0f);
+            float dip = u * u * (3.0f - 2.0f * u);
+            s_bl_cur = s_pulse_hi + (s_pulse_lo - s_pulse_hi) * dip;
+        }
+        apply_pct = s_bl_cur;
+        need_apply = true;
+    }
+
+    portEXIT_CRITICAL(&s_bl_mux);
+
+    if (need_apply) {
+        backlight_apply_duty(gamma_duty_interp(apply_pct));
     }
 }
 
@@ -239,6 +405,9 @@ void hal_set_always_on(bool enabled)
 {
     s_always_on = enabled;
     if (enabled) {
+        portENTER_CRITICAL(&s_bl_mux);
+        s_sleep_guard_until_ms = 0;
+        portEXIT_CRITICAL(&s_bl_mux);
         hal_activity_ping();
     }
     nvs_handle_t h;
@@ -253,6 +422,23 @@ void hal_set_always_on(bool enabled)
 bool hal_get_always_on(void)
 {
     return s_always_on;
+}
+
+void hal_set_home_now_playing(bool enabled)
+{
+    s_home_now_playing = enabled;
+    nvs_handle_t h;
+    if (nvs_open("halodial", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "home_np", enabled ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "Home Now Playing: %s", enabled ? "ON" : "OFF");
+}
+
+bool hal_get_home_now_playing(void)
+{
+    return s_home_now_playing;
 }
 
 /* ---------------- Quadrature encoder ISR ---------------- */
@@ -552,6 +738,7 @@ esp_err_t hal_board_init(void)
     lv_indev_drv_init(&s_indev_drv);
     s_indev_drv.type = LV_INDEV_TYPE_POINTER;
     s_indev_drv.read_cb = lvgl_touch_read;
+    s_indev_drv.gesture_limit = 60;
     lv_indev_drv_register(&s_indev_drv);
 
     const esp_timer_create_args_t tick_args = {
@@ -566,20 +753,31 @@ esp_err_t hal_board_init(void)
     ESP_RETURN_ON_ERROR(encoder_init(), TAG, "encoder init");
     xTaskCreatePinnedToCore(input_task, "input_task", 3072, NULL, 5, NULL, 0);
 
-    /* 8. Load Always-On setting from NVS (default OFF) & turn backlight on */
+    /* 8. Load display settings from NVS & turn backlight on */
     {
         nvs_handle_t h;
         uint8_t ao = 0;
+        uint8_t hnp = 1;
         if (nvs_open("halodial", NVS_READONLY, &h) == ESP_OK) {
             if (nvs_get_u8(h, "always_on", &ao) == ESP_OK) {
                 s_always_on = (ao != 0);
             }
+            if (nvs_get_u8(h, "home_np", &hnp) == ESP_OK) {
+                s_home_now_playing = (hnp != 0);
+            }
             nvs_close(h);
         }
     }
+    portENTER_CRITICAL(&s_bl_mux);
     s_last_activity_ms = now_ms();
+    s_sleep_guard_until_ms = 0;
     s_sleeping = false;
-    backlight_apply_hw(s_bl_percent);
+    s_bl_cur = (float)s_bl_percent;
+    s_bl_target = (float)s_bl_percent;
+    s_bl_ramp_dur_ms = 0;
+    s_pulse_rem = 0;
+    portEXIT_CRITICAL(&s_bl_mux);
+    backlight_apply_duty(s_gamma_lut[s_bl_percent]);
 
     ESP_LOGI(TAG, "Board HAL ready (480x480 ST7701S + CST816S + PCF8574 + EC28A)");
     return ESP_OK;

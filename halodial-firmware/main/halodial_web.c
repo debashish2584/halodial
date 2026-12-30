@@ -6,7 +6,7 @@
  *   GET  /api/status             JSON status snapshot
  *   POST /wiz/rename             Form mac=...&name=... -> save friendly name in NVS
  *   POST /wiz/scan               Trigger fresh WiZ UDP :38899 discovery
- *   POST /display/settings       Form always_on=0|1&slide_sec=N -> save in NVS
+ *   POST /display/settings       Form always_on=0|1&slide_sec=N&home_np=0|1 -> save in NVS
  *   POST /photos/upload          Raw 480x480 JPEG body (browser-resized) -> save to /photos
  *   POST /photos/delete?name=... Delete one photo
  *   POST /photos/clear           Delete all photos
@@ -31,6 +31,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 
 static const char *TAG = "halodial_web";
 
@@ -98,6 +99,9 @@ static const char DASHBOARD_HTML[] =
     "<div class='row'><div><div class='v'>Always-On Screen</div>"
     "<div class='k'>Default OFF (25 s idle sleep)</div></div>"
     "<label><input type='checkbox' id='ao' onchange='saveDisp()'> Enabled</label></div>"
+    "<div class='row'><div><div class='v'>Now Playing on Home</div>"
+    "<div class='k'>Default ON &mdash; shows track &amp; artist while playing</div></div>"
+    "<label><input type='checkbox' id='hnp' onchange='saveDisp()'> Enabled</label></div>"
     "<div class='row'><div><div class='v'>Slideshow Interval</div>"
     "<div class='k'>Rotates Home background photos</div></div>"
     "<select id='iv' onchange='saveDisp()'>"
@@ -129,6 +133,7 @@ static const char DASHBOARD_HTML[] =
     " document.getElementById('usb').textContent=d.usb?'HID + CDC Ready':'No Host';"
     " document.getElementById('np').textContent=d.title?(d.title+(d.artist?' - '+d.artist:'')):'Idle';"
     " document.getElementById('ao').checked=!!d.always_on;"
+    " document.getElementById('hnp').checked=(d.home_np!==false);"
     " document.getElementById('iv').value=String(d.slide_sec);"
     " document.getElementById('pcnt').textContent=d.photos.length;"
     " document.getElementById('plist').innerHTML=d.photos.map(p=>`<span class=chip>${esc(p)}<button class=btnD onclick='delImg(\"${esc(p)}\")'>x</button></span>`).join('');"
@@ -145,8 +150,9 @@ static const char DASHBOARD_HTML[] =
     "async function saveDisp(){"
     " const ao=document.getElementById('ao').checked?1:0;"
     " const iv=document.getElementById('iv').value;"
+    " const hnp=document.getElementById('hnp').checked?1:0;"
     " await fetch('/display/settings',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-    " body:'always_on='+ao+'&slide_sec='+iv});}"
+    " body:'always_on='+ao+'&slide_sec='+iv+'&home_np='+hnp});}"
     "function prepImg(inp){const f=inp.files[0];if(!f)return;"
     " const im=new Image();const u=URL.createObjectURL(f);"
     " im.onload=()=>{URL.revokeObjectURL(u);const s=Math.min(im.width,im.height);"
@@ -249,11 +255,17 @@ static esp_err_t h_status(httpd_req_t *req)
     cJSON_AddStringToObject(root, "cond", wx.condition);
     cJSON_AddBoolToObject(root, "usb", halodial_hid_is_mounted());
     cJSON_AddBoolToObject(root, "always_on", hal_get_always_on());
+    cJSON_AddBoolToObject(root, "home_np", hal_get_home_now_playing());
     cJSON_AddNumberToObject(root, "slide_sec", halodial_photos_get_interval());
-    cJSON_AddStringToObject(root, "title", mi.title);
-    cJSON_AddStringToObject(root, "artist", mi.artist);
+    cJSON_AddStringToObject(root, "title", mi.raw_title[0] ? mi.raw_title : mi.title);
+    cJSON_AddStringToObject(root, "artist", mi.raw_artist[0] ? mi.raw_artist : mi.artist);
+    cJSON_AddBoolToObject(root, "playing", mi.playing);
+    cJSON_AddNumberToObject(root, "img_mask", (int)halodial_hid_get_img_mask());
     cJSON_AddNumberToObject(root, "vol", mi.has_vol ? (int)mi.vol : -1);
     cJSON_AddBoolToObject(root, "muted", mi.muted);
+    cJSON_AddNumberToObject(root, "free_diram", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(root, "free_psram", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(root, "reset_reason", (int)esp_reset_reason());
 
     cJSON *bulbs = cJSON_AddArrayToObject(root, "bulbs");
     int cnt = halodial_wiz_get_count();
@@ -295,7 +307,7 @@ static esp_err_t h_disp_settings(httpd_req_t *req)
     if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty");
     body[len] = '\0';
 
-    char ao[8] = { 0 }, iv[16] = { 0 };
+    char ao[8] = { 0 }, iv[16] = { 0 }, hnp[8] = { 0 };
     if (get_form(body, "always_on", ao, sizeof(ao))) {
         hal_set_always_on(ao[0] == '1');
     }
@@ -304,6 +316,9 @@ static esp_err_t h_disp_settings(httpd_req_t *req)
         if (sec < 0) sec = 0;
         if (sec > 3600) sec = 3600;
         halodial_photos_set_interval((uint16_t)sec);
+    }
+    if (get_form(body, "home_np", hnp, sizeof(hnp))) {
+        hal_set_home_now_playing(hnp[0] == '1');
     }
     return httpd_resp_sendstr(req, "OK");
 }

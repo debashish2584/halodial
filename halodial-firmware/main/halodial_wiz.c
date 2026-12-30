@@ -379,7 +379,7 @@ void halodial_wiz_set_dimming(int index, uint8_t dimming)
 void halodial_wiz_set_temp(int index, uint16_t temp_k)
 {
     if (index < 0) return;
-    if (temp_k < 2700) temp_k = 2700;
+    if (temp_k < 2200) temp_k = 2200;
     if (temp_k > 6500) temp_k = 6500;
     xSemaphoreTake(s_wiz_mutex, portMAX_DELAY);
     if (index < s_bulb_count) {
@@ -405,6 +405,23 @@ void halodial_wiz_set_rgb(int index, uint8_t r, uint8_t g, uint8_t b)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"r\":%u,\"g\":%u,\"b\":%u,\"dimming\":%u}}",
                  (unsigned)r, (unsigned)g, (unsigned)b, (unsigned)s_bulbs[index].dimming);
+        s_cmd_dirty[index] = true;
+    }
+    xSemaphoreGive(s_wiz_mutex);
+}
+
+void halodial_wiz_set_scene(int index, uint8_t scene_id, uint8_t dimming)
+{
+    if (index < 0) return;
+    if (dimming < 10) dimming = 10;
+    if (dimming > 100) dimming = 100;
+    xSemaphoreTake(s_wiz_mutex, portMAX_DELAY);
+    if (index < s_bulb_count) {
+        s_bulbs[index].state = true;
+        s_bulbs[index].dimming = dimming;
+        snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
+                 "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"sceneId\":%u,\"dimming\":%u}}",
+                 (unsigned)scene_id, (unsigned)dimming);
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);

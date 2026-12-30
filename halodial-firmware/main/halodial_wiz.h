@@ -51,6 +51,7 @@ void halodial_wiz_set_power(int index, bool on);
 void halodial_wiz_set_dimming(int index, uint8_t dimming);
 void halodial_wiz_set_temp(int index, uint16_t temp_k);
 void halodial_wiz_set_rgb(int index, uint8_t r, uint8_t g, uint8_t b);
+void halodial_wiz_set_scene(int index, uint8_t scene_id, uint8_t dimming);
 
 #ifdef __cplusplus
 }

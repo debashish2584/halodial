@@ -77,6 +77,58 @@ static int list_locked(char names[][16], int max_out)
     return cnt;
 }
 
+/* Precomputed radial vignette LUT indexed by ((dx*dx + dy*dy) >> 9) (clamped 0..255).
+ * Gives 170/255 near upper-center and tapers smoothly to 58/255 at outer perimeter (r=240). */
+static const uint8_t s_vig_lut[256] = {
+    170, 167, 165, 162, 160, 157, 155, 153, 150, 148, 146, 144, 142, 140, 138, 136,
+    134, 133, 131, 129, 127, 126, 124, 122, 121, 119, 117, 116, 114, 113, 111, 110,
+    109, 107, 106, 105, 103, 102, 101,  99,  98,  97,  96,  95,  94,  92,  91,  90,
+     89,  88,  87,  86,  85,  84,  83,  83,  82,  81,  80,  79,  78,  77,  77,  76,
+     75,  74,  74,  73,  72,  72,  71,  70,  70,  69,  69,  68,  68,  67,  67,  66,
+     66,  65,  65,  64,  64,  63,  63,  63,  62,  62,  62,  61,  61,  61,  60,  60,
+     60,  60,  60,  59,  59,  59,  59,  59,  59,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,
+     58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58,  58
+};
+
+static void apply_vignette_rgb565(uint16_t *pixels, uint16_t w, uint16_t h)
+{
+    const int32_t cx = (int32_t)(w / 2);
+    const int32_t cy = (int32_t)((h * 9) / 20); /* upper-center (y=216 for 480p) */
+    const int32_t y_bot = (int32_t)((h * 200) / 480);
+    const int32_t bot_span = ((int32_t)h > y_bot) ? ((int32_t)h - y_bot) : 1;
+
+    for (int32_t y = 0; y < (int32_t)h; y++) {
+        uint16_t *row = pixels + (size_t)y * (size_t)w;
+        int32_t dy = y - cy;
+        int32_t dy2 = dy * dy;
+        /* Gentle bottom-half vertical darkening (y > 200) for weather & Now Playing pills */
+        uint32_t v_scale = (y > y_bot)
+            ? (uint32_t)(256 - ((y - y_bot) * 100) / bot_span)
+            : 256u;
+
+        for (int32_t x = 0; x < (int32_t)w; x++) {
+            int32_t dx = x - cx;
+            uint32_t idx = (uint32_t)(dx * dx + dy2) >> 9;
+            if (idx > 255u) idx = 255u;
+            uint32_t f = ((uint32_t)s_vig_lut[idx] * v_scale) >> 8;
+
+            uint16_t px = row[x];
+            uint32_t r = ((uint32_t)(px >> 11) * f) >> 8;
+            uint32_t g = ((uint32_t)((px >> 5) & 0x3Fu) * f) >> 8;
+            uint32_t b = ((uint32_t)(px & 0x1Fu) * f) >> 8;
+            row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
 static bool decode_file_locked(const char *name)
 {
     if (!s_mounted || !s_rgb_buf || !name) return false;
@@ -121,6 +173,8 @@ static bool decode_file_locked(const char *name)
         ESP_LOGW(TAG, "JPEG decode failed for %s: %s", name, esp_err_to_name(err));
         return false;
     }
+
+    apply_vignette_rgb565((uint16_t *)(void *)s_rgb_buf, out_info.width, out_info.height);
 
     s_img_dsc.header.always_zero = 0;
     s_img_dsc.header.cf = LV_IMG_CF_TRUE_COLOR;

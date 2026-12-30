@@ -1,7 +1,13 @@
 /*
- * halodial_ui.h — Round 480x480 LVGL UI:
- *   Screen 0 (Home):  Clock + date + weather strip + brightness overlay
- *   Screen 1 (Light): Adaptive WiZ light control (RGB color wheel vs TW 2700-6500K)
+ * halodial_ui.h — HaloDial v2.0 Clean Luminous Dial 5-Screen LVGL UI.
+ *
+ * Screens:
+ *   0: Home     (92 px tabular clock, radial photo vignette, weather pill,
+ *                live Now Playing strip [default ON], Dial = Master Volume)
+ *   1: Light    (Ambient Aura, live % inside orb, notched arc, 1-tap WiZ presets)
+ *   2: Media    (Turntable Pulse dynamic Play/Pause, breathing halo, mini EQ, Dial = Volume)
+ *   3: Focus    (Pomodoro timer 1-60 min, emerald sweep arc, wake-on-done pulse)
+ *   4: Settings (Quick Actions + Dial = Screen Brightness, Always-On, Home Media, Web QR, Wi-Fi)
  */
 #pragma once
 
@@ -16,29 +22,31 @@ typedef enum {
     HALODIAL_SCREEN_HOME = 0,
     HALODIAL_SCREEN_LIGHT = 1,
     HALODIAL_SCREEN_MEDIA = 2,
+    HALODIAL_SCREEN_FOCUS = 3,
+    HALODIAL_SCREEN_SETTINGS = 4,
+    HALODIAL_SCREEN_COUNT = 5,
 } halodial_screen_t;
 
-/** Build the round 480x480 UI screens (call while holding hal_lvgl_lock). */
+/** Build the 5-screen LVGL interface on the active screen. */
 void halodial_ui_init(void);
 
-/** Switch active screen (updates top mode pills). */
+/** Switch active screen directly or cycle forward/backward. */
 void halodial_ui_set_screen(halodial_screen_t screen);
 halodial_screen_t halodial_ui_get_screen(void);
-
-/** Cycle between Home <-> Light (called on short press or pill tap). */
 void halodial_ui_next_screen(void);
+void halodial_ui_prev_screen(void);
 
-/** Update Home clock/weather + Light bulb state. */
+/** Toggle jump to Settings & Quick Actions (called on 900 ms long-press). */
+void halodial_ui_toggle_settings(void);
+
+/** Dispatch rotary encoder delta (+CW / -CCW) to the active screen. */
+void halodial_ui_on_encoder(int32_t delta);
+
+/** Refresh clock, weather, photo background, and WiZ light widgets (called ~250 ms). */
 void halodial_ui_update(const halodial_net_status_t *net,
                         const halodial_weather_t *wx);
 
-/** Handle rotary knob delta for the active screen. */
-void halodial_ui_on_encoder(int32_t delta);
-
-/** Show temporary 2-second brightness overlay arc on Home. */
-void halodial_ui_show_brightness_overlay(uint8_t percent);
-
-/** Hide overlays after timeout (call periodically from main task). */
+/** Fast 10 ms tick: CDC media/volume sync, transient Volume HUD, Focus timer, EQ/halo pulse. */
 void halodial_ui_tick(void);
 
 #ifdef __cplusplus
