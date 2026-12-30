@@ -27,6 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -48,6 +49,7 @@ static const char INSTALL_CMD_TXT[] =
     "python -m pip install --user --quiet pyserial pycaw comtypes\r\n"
     "set \"S=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\HaloDial-Bridge.vbs\"\r\n"
     "(echo Set sh = CreateObject(\"WScript.Shell\"^)& echo sh.Run \"pythonw \"\"%DIR%\\halodial_media_bridge.py\"\"\", 0, False) > \"%S%\"\r\n"
+    "powershell -NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*halodial_media_bridge.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\" >nul 2>&1\r\n"
     "start \"\" pythonw \"%DIR%\\halodial_media_bridge.py\"\r\n"
     "echo Installed! HaloDial Media Bridge is running and will start on login.\r\n"
     "pause\r\n";
@@ -118,8 +120,9 @@ static const char DASHBOARD_HTML[] =
     "<a class='btn' href='/download/install.cmd'>Windows (.cmd)</a>"
     "<a class='btn btn2' href='/download/install.sh'>macOS / Linux (.sh)</a></div>"
     "<script>"
-    "let jpgBlob=null;"
-    "async function load(){"
+    "let jpgBlob=null,lastBulbs='';"
+    "function esc(s){return String(s||'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}"
+    "async function load(force){"
     " const r=await fetch('/api/status');const d=await r.json();"
     " document.getElementById('city').textContent=d.city||'--';"
     " document.getElementById('wx').textContent=d.wx_valid?(d.temp.toFixed(1)+' C, '+d.cond):'--';"
@@ -128,12 +131,15 @@ static const char DASHBOARD_HTML[] =
     " document.getElementById('ao').checked=!!d.always_on;"
     " document.getElementById('iv').value=String(d.slide_sec);"
     " document.getElementById('pcnt').textContent=d.photos.length;"
-    " document.getElementById('plist').innerHTML=d.photos.map(p=>`<span class=chip>${p}<button class=btnD onclick='delImg(\"${p}\")'>x</button></span>`).join('');"
+    " document.getElementById('plist').innerHTML=d.photos.map(p=>`<span class=chip>${esc(p)}<button class=btnD onclick='delImg(\"${esc(p)}\")'>x</button></span>`).join('');"
     " const el=document.getElementById('lights');"
+    " const bj=JSON.stringify(d.bulbs);"
+    " if(!force&&(el.contains(document.activeElement)||bj===lastBulbs))return;"
+    " lastBulbs=bj;"
     " if(!d.bulbs.length){el.innerHTML='<span class=k>No lights discovered yet.</span>';return;}"
-    " el.innerHTML=d.bulbs.map(b=>`<form class=row onsubmit='return ren(event,\"${b.mac}\")'>"
-    "  <div><div class=v>${b.name}</div><div class=k>${b.type} &middot; ${b.ip} &middot; ${b.mac}</div></div>"
-    "  <div style='display:flex;gap:6px'><input name=name value='${b.name}' size=12>"
+    " el.innerHTML=d.bulbs.map(b=>`<form class=row onsubmit='return ren(event,\"${esc(b.mac)}\")'>"
+    "  <div><div class=v>${esc(b.name)}</div><div class=k>${esc(b.type)} &middot; ${esc(b.ip)} &middot; ${esc(b.mac)}</div></div>"
+    "  <div style='display:flex;gap:6px'><input name=name value=\"${esc(b.name)}\" size=12>"
     "  <button type=submit>Save</button></div></form>`).join('');"
     "}"
     "async function saveDisp(){"
@@ -163,9 +169,9 @@ static const char DASHBOARD_HTML[] =
     "async function ren(e,mac){e.preventDefault();"
     " const n=e.target.name.value.trim();if(!n)return false;"
     " await fetch('/wiz/rename',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-    " body:'mac='+encodeURIComponent(mac)+'&name='+encodeURIComponent(n)});load();return false;}"
-    "async function scan(){await fetch('/wiz/scan',{method:'POST'});setTimeout(load,4000);}"
-    "load();setInterval(load,4000);"
+    " body:'mac='+encodeURIComponent(mac)+'&name='+encodeURIComponent(n)});load(true);return false;}"
+    "async function scan(){await fetch('/wiz/scan',{method:'POST'});setTimeout(()=>load(true),4000);}"
+    "load(true);setInterval(()=>load(false),4000);"
     "</script></body></html>";
 
 static int hex_v(char c)
@@ -234,41 +240,51 @@ static esp_err_t h_status(httpd_req_t *req)
     halodial_net_get_weather(&wx);
     halodial_hid_get_media_info(&mi);
 
-    char *buf = calloc(1, 3072);
-    if (!buf) return httpd_resp_send_500(req);
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_500(req);
 
-    int pos = snprintf(buf, 3072,
-        "{\"city\":\"%s\",\"wx_valid\":%s,\"temp\":%.1f,\"cond\":\"%s\","
-        "\"usb\":%s,\"always_on\":%s,\"slide_sec\":%u,"
-        "\"title\":\"%s\",\"artist\":\"%s\",\"bulbs\":[",
-        net.city, wx.valid ? "true" : "false", wx.temp_c, wx.condition,
-        halodial_hid_is_mounted() ? "true" : "false",
-        hal_get_always_on() ? "true" : "false",
-        (unsigned)halodial_photos_get_interval(),
-        mi.title, mi.artist);
+    cJSON_AddStringToObject(root, "city", net.city);
+    cJSON_AddBoolToObject(root, "wx_valid", wx.valid);
+    cJSON_AddNumberToObject(root, "temp", (double)((int)(wx.temp_c * 10.0f + (wx.temp_c >= 0 ? 0.5f : -0.5f))) / 10.0);
+    cJSON_AddStringToObject(root, "cond", wx.condition);
+    cJSON_AddBoolToObject(root, "usb", halodial_hid_is_mounted());
+    cJSON_AddBoolToObject(root, "always_on", hal_get_always_on());
+    cJSON_AddNumberToObject(root, "slide_sec", halodial_photos_get_interval());
+    cJSON_AddStringToObject(root, "title", mi.title);
+    cJSON_AddStringToObject(root, "artist", mi.artist);
+    cJSON_AddNumberToObject(root, "vol", mi.has_vol ? (int)mi.vol : -1);
+    cJSON_AddBoolToObject(root, "muted", mi.muted);
 
+    cJSON *bulbs = cJSON_AddArrayToObject(root, "bulbs");
     int cnt = halodial_wiz_get_count();
-    for (int i = 0; i < cnt && pos < 2200; i++) {
+    for (int i = 0; i < cnt; i++) {
         halodial_wiz_bulb_t b;
         if (!halodial_wiz_get_bulb(i, &b)) continue;
-        pos += snprintf(buf + pos, 3072 - pos,
-            "%s{\"mac\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"type\":\"%s\",\"on\":%s,\"dim\":%u}",
-            (i > 0) ? "," : "",
-            b.mac, b.name, b.ip, b.is_rgb ? "RGB+TW" : "TW",
-            b.state ? "true" : "false", (unsigned)b.dimming);
+        cJSON *obj = cJSON_CreateObject();
+        if (!obj) continue;
+        cJSON_AddStringToObject(obj, "mac", b.mac);
+        cJSON_AddStringToObject(obj, "name", b.name);
+        cJSON_AddStringToObject(obj, "ip", b.ip);
+        cJSON_AddStringToObject(obj, "type", b.is_rgb ? "RGB+TW" : "TW");
+        cJSON_AddBoolToObject(obj, "on", b.state);
+        cJSON_AddNumberToObject(obj, "dim", b.dimming);
+        cJSON_AddItemToArray(bulbs, obj);
     }
 
-    pos += snprintf(buf + pos, 3072 - pos, "],\"photos\":[");
+    cJSON *photos = cJSON_AddArrayToObject(root, "photos");
     char names[HALODIAL_MAX_PHOTOS][16];
     int pcnt = halodial_photos_list(names, HALODIAL_MAX_PHOTOS);
-    for (int i = 0; i < pcnt && pos < 2950; i++) {
-        pos += snprintf(buf + pos, 3072 - pos, "%s\"%s\"", (i > 0) ? "," : "", names[i]);
+    for (int i = 0; i < pcnt; i++) {
+        cJSON_AddItemToArray(photos, cJSON_CreateString(names[i]));
     }
-    snprintf(buf + pos, 3072 - pos, "]}");
+
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!out) return httpd_resp_send_500(req);
 
     httpd_resp_set_type(req, "application/json");
-    esp_err_t ret = httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
-    free(buf);
+    esp_err_t ret = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(out);
     return ret;
 }
 

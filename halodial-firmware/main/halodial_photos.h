@@ -44,7 +44,10 @@ uint16_t halodial_photos_get_interval(void);
  *  Returns NULL if no photo is currently decoded. */
 const lv_img_dsc_t *halodial_photos_get_current_img(void);
 
-/** Advance slideshow if interval elapsed. Returns true when a new photo was decoded. */
+/** Monotonic generation counter incremented whenever the active photo changes or clears. */
+uint32_t halodial_photos_get_generation(void);
+
+/** Advance slideshow or process pending reloads on the LVGL thread. Returns true on change. */
 bool halodial_photos_tick(void);
 
 /** Force decode of a specific photo immediately. */

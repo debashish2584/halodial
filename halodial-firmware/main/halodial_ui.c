@@ -53,6 +53,14 @@ static lv_obj_t *s_media_vol_lbl = NULL;
 static lv_obj_t *s_media_btn_mute = NULL;
 static int s_media_vol_est = 50;
 static bool s_media_muted = false;
+static int64_t s_last_media_input_ms = 0;
+static uint32_t s_last_media_seq = 0;
+static bool s_media_pending_sync = false;
+static bool s_media_ui_inited = false;
+static char s_shown_media_title[96] = "";
+static char s_shown_media_status[64] = "";
+static bool s_shown_media_usb = false;
+static uint32_t s_last_photo_gen = 0xFFFFFFFFu;
 
 /* Home widgets */
 static lv_obj_t *s_bg_photo = NULL;
@@ -504,7 +512,14 @@ static void on_media_mute(lv_event_t *e)
 {
     (void)e;
     s_media_muted = !s_media_muted;
+    s_last_media_input_ms = esp_timer_get_time() / 1000;
+    s_media_pending_sync = true;
     halodial_hid_mute();
+    char vbuf[16];
+    snprintf(vbuf, sizeof(vbuf), s_media_muted ? "MUTED" : "VOL %d%%", s_media_vol_est);
+    lv_label_set_text(s_media_vol_lbl, vbuf);
+    lv_obj_set_style_border_width(s_media_btn_mute, s_media_muted ? 2 : 0, 0);
+    lv_obj_set_style_border_color(s_media_btn_mute, COL_AMBER, 0);
 }
 
 /* ---------------- Build Media / Volume HID screen ---------------- */
@@ -706,6 +721,8 @@ void halodial_ui_on_encoder(int32_t delta)
     } else {
         /* Media screen: rotary knob sends HID Vol+/- */
         s_media_muted = false;
+        s_last_media_input_ms = esp_timer_get_time() / 1000;
+        s_media_pending_sync = true;
         halodial_hid_volume_step(delta);
         s_media_vol_est += (int)(delta * 2); /* Windows moves ~2% per HID step */
         if (s_media_vol_est < 0) s_media_vol_est = 0;
@@ -714,6 +731,7 @@ void halodial_ui_on_encoder(int32_t delta)
         char buf[16];
         snprintf(buf, sizeof(buf), "VOL %d%%", s_media_vol_est);
         lv_label_set_text(s_media_vol_lbl, buf);
+        lv_obj_set_style_border_width(s_media_btn_mute, 0, 0);
     }
 }
 
@@ -748,15 +766,20 @@ void halodial_ui_update(const halodial_net_status_t *net,
         lv_obj_clear_flag(s_lbl_cond, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_lbl_city, LV_OBJ_FLAG_HIDDEN);
 
-        /* Update Home background photo slideshow */
-        const lv_img_dsc_t *img = halodial_photos_get_current_img();
-        if (img) {
-            lv_img_set_src(s_bg_photo, img);
-            lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_clear_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
+        /* Update Home background photo slideshow only when decoded image changes */
+        uint32_t pgen = halodial_photos_get_generation();
+        if (pgen != s_last_photo_gen) {
+            s_last_photo_gen = pgen;
+            const lv_img_dsc_t *img = halodial_photos_get_current_img();
+            if (img) {
+                lv_img_set_src(s_bg_photo, img);
+                lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_invalidate(s_bg_photo);
+            } else {
+                lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s_bg_scrim, LV_OBJ_FLAG_HIDDEN);
+            }
         }
 
         if (net->time_synced) {
@@ -793,29 +816,7 @@ void halodial_ui_update(const halodial_net_status_t *net,
         }
     }
 
-    /* Update Media USB mount status & Now Playing metadata (from cross-platform CDC bridge) */
-    bool usb_ok = halodial_hid_is_mounted();
-    halodial_media_info_t mi;
-    halodial_hid_get_media_info(&mi);
-    if (mi.valid && mi.title[0] != '\0') {
-        lv_label_set_text(s_media_title, mi.title);
-        lv_label_set_text(s_media_status, mi.artist[0] ? mi.artist : (mi.playing ? "Playing" : "Paused"));
-        lv_obj_set_style_text_color(s_media_status, COL_TEXT_DIM, 0);
-    } else {
-        lv_label_set_text(s_media_title, "Media & Volume");
-        lv_label_set_text(s_media_status, usb_ok ? "USB HID Ready" : "No USB Host");
-        lv_obj_set_style_text_color(s_media_status, usb_ok ? COL_GREEN : COL_AMBER, 0);
-    }
-    if (mi.has_vol) {
-        s_media_vol_est = mi.vol;
-        s_media_muted = mi.muted;
-        lv_arc_set_value(s_media_arc, s_media_vol_est);
-        char vbuf[16];
-        snprintf(vbuf, sizeof(vbuf), s_media_muted ? "MUTED" : "VOL %d%%", s_media_vol_est);
-        lv_label_set_text(s_media_vol_lbl, vbuf);
-    }
-    lv_obj_set_style_border_width(s_media_btn_mute, s_media_muted ? 2 : 0, 0);
-    lv_obj_set_style_border_color(s_media_btn_mute, COL_AMBER, 0);
+    /* Media USB & CDC updates now run on the 10 ms fast path inside halodial_ui_tick() */
 
     /* Update Light screen */
     int cnt = halodial_wiz_get_count();
@@ -893,6 +894,70 @@ void halodial_ui_show_brightness_overlay(uint8_t percent)
     s_overlay_hide_ms = (esp_timer_get_time() / 1000) + OVERLAY_TIMEOUT_MS;
 }
 
+static void update_media_fast(void)
+{
+    if (!s_media_title || !s_media_status || !s_media_arc) return;
+
+    bool usb_ok = halodial_hid_is_mounted();
+    halodial_media_info_t mi;
+    halodial_hid_get_media_info(&mi);
+
+    bool has_new_pkt = (mi.seq != s_last_media_seq);
+    bool usb_changed = (!s_media_ui_inited || usb_ok != s_shown_media_usb);
+
+    /* Only rewrite title/status labels when text actually changes (preserves marquee scroll!) */
+    if (has_new_pkt || usb_changed) {
+        const char *want_title = (usb_ok && mi.valid && mi.title[0] != '\0')
+            ? mi.title : "Media & Volume";
+        const char *want_status = (usb_ok && mi.valid && mi.title[0] != '\0')
+            ? (mi.artist[0] ? mi.artist : (mi.playing ? "Playing" : "Paused"))
+            : (usb_ok ? "USB HID Ready" : "No USB Host");
+        lv_color_t want_col = (usb_ok && mi.valid && mi.title[0] != '\0')
+            ? COL_TEXT_DIM : (usb_ok ? COL_GREEN : COL_AMBER);
+
+        if (!s_media_ui_inited || strcmp(s_shown_media_title, want_title) != 0) {
+            strncpy(s_shown_media_title, want_title, sizeof(s_shown_media_title) - 1);
+            s_shown_media_title[sizeof(s_shown_media_title) - 1] = '\0';
+            lv_label_set_text(s_media_title, s_shown_media_title);
+        }
+        if (!s_media_ui_inited || usb_changed || strcmp(s_shown_media_status, want_status) != 0) {
+            strncpy(s_shown_media_status, want_status, sizeof(s_shown_media_status) - 1);
+            s_shown_media_status[sizeof(s_shown_media_status) - 1] = '\0';
+            lv_label_set_text(s_media_status, s_shown_media_status);
+            lv_obj_set_style_text_color(s_media_status, want_col, 0);
+        }
+        s_shown_media_usb = usb_ok;
+    }
+
+    /* Event-driven volume sync with 350 ms dial turn-settle guard (zero rubber-banding) */
+    int64_t now = esp_timer_get_time() / 1000;
+    bool user_turning = ((now - s_last_media_input_ms) < 350);
+
+    if (mi.has_vol) {
+        if (user_turning) {
+            if (has_new_pkt) {
+                s_media_pending_sync = true;
+                s_last_media_seq = mi.seq;
+            }
+        } else if (has_new_pkt || s_media_pending_sync || !s_media_ui_inited) {
+            s_media_vol_est = mi.vol;
+            s_media_muted = mi.muted;
+            lv_arc_set_value(s_media_arc, s_media_vol_est);
+            char vbuf[16];
+            snprintf(vbuf, sizeof(vbuf), s_media_muted ? "MUTED" : "VOL %d%%", s_media_vol_est);
+            lv_label_set_text(s_media_vol_lbl, vbuf);
+            lv_obj_set_style_border_width(s_media_btn_mute, s_media_muted ? 2 : 0, 0);
+            lv_obj_set_style_border_color(s_media_btn_mute, COL_AMBER, 0);
+            s_last_media_seq = mi.seq;
+            s_media_pending_sync = false;
+        }
+    } else if (has_new_pkt) {
+        s_last_media_seq = mi.seq;
+    }
+
+    s_media_ui_inited = true;
+}
+
 void halodial_ui_tick(void)
 {
     if (s_overlay_hide_ms > 0 && (esp_timer_get_time() / 1000) >= s_overlay_hide_ms) {
@@ -900,4 +965,5 @@ void halodial_ui_tick(void)
         lv_obj_add_flag(s_overlay_lbl, LV_OBJ_FLAG_HIDDEN);
         s_overlay_hide_ms = 0;
     }
+    update_media_fast();
 }

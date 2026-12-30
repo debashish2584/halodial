@@ -23,6 +23,7 @@ typedef struct {
     char title[96];
     char artist[64];
     int64_t updated_ms;
+    uint32_t seq;         /* monotonic counter bumped on every CDC JSON packet */
 } halodial_media_info_t;
 
 /** Initialize TinyUSB composite device (CDC serial + HID Consumer Control). */

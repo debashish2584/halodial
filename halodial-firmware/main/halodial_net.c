@@ -65,6 +65,8 @@ static net_cfg_t s_cfg = { 0 };
 static halodial_net_status_t s_status = { 0 };
 static halodial_weather_t s_wx = { 0 };
 static int s_retry_count = 0;
+static volatile bool s_ever_connected = false;
+static volatile bool s_sta_need_reconnect = false;
 
 /* ---------------- WMO weather code descriptions ---------------- */
 static const char *wmo_to_text(int code)
@@ -330,6 +332,7 @@ static void start_portal_server(void)
 
 void halodial_net_start_portal(void)
 {
+    s_sta_need_reconnect = false;
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     s_status.portal_active = true;
     s_status.wifi_connected = false;
@@ -569,6 +572,24 @@ static void net_worker_task(void *arg)
                 last_wx_try = now_s;
                 (void)fetch_open_meteo();
             }
+        } else if (s_sta_need_reconnect && s_cfg.valid) {
+            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+            bool in_portal = s_status.portal_active;
+            xSemaphoreGive(s_state_mutex);
+            if (!in_portal) {
+                s_retry_count++;
+                if (!s_ever_connected && s_retry_count > 15) {
+                    /* Cold boot failed for >60 s — fall back to setup portal */
+                    s_sta_need_reconnect = false;
+                    xEventGroupSetBits(s_wifi_ev, WIFI_FAIL_BIT);
+                    ESP_LOGW(TAG, "Initial Wi-Fi connect failed — launching %s portal", PORTAL_SSID);
+                    halodial_net_start_portal();
+                } else {
+                    s_sta_need_reconnect = false;
+                    ESP_LOGI(TAG, "Retrying Wi-Fi '%s' (attempt %d)...", s_cfg.ssid, s_retry_count);
+                    esp_wifi_connect();
+                }
+            }
         }
 
         /* Mark cached weather stale if too old */
@@ -598,18 +619,19 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         xSemaphoreGive(s_state_mutex);
 
         if (!in_portal) {
-            if (s_retry_count < 6) {
+            if (s_retry_count < 3) {
                 s_retry_count++;
                 esp_wifi_connect();
             } else {
-                xEventGroupSetBits(s_wifi_ev, WIFI_FAIL_BIT);
-                ESP_LOGW(TAG, "Wi-Fi connect failed — launching %s portal", PORTAL_SSID);
-                halodial_net_start_portal();
+                /* Defer further retries to net_worker_task (5 s backoff) so router reboots recover */
+                s_sta_need_reconnect = true;
             }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         s_retry_count = 0;
+        s_ever_connected = true;
+        s_sta_need_reconnect = false;
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT | GEO_REFRESH_BIT);
         xSemaphoreTake(s_state_mutex, portMAX_DELAY);
         s_status.wifi_connected = true;

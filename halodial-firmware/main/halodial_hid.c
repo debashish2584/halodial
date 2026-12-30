@@ -170,7 +170,7 @@ static void parse_media_json(const char *line)
     if (cJSON_IsString(title)) {
         strncpy(s_media.title, title->valuestring, sizeof(s_media.title) - 1);
         s_media.title[sizeof(s_media.title) - 1] = '\0';
-        s_media.valid = true;
+        s_media.valid = (s_media.title[0] != '\0');
     }
     if (cJSON_IsString(artist)) {
         strncpy(s_media.artist, artist->valuestring, sizeof(s_media.artist) - 1);
@@ -190,6 +190,7 @@ static void parse_media_json(const char *line)
         s_media.muted = cJSON_IsTrue(muted);
     }
     s_media.updated_ms = esp_timer_get_time() / 1000;
+    s_media.seq++;
     xSemaphoreGive(s_media_mutex);
 
     cJSON_Delete(root);
@@ -299,6 +300,12 @@ void halodial_hid_get_media_info(halodial_media_info_t *out)
 {
     if (!out || !s_media_mutex) return;
     xSemaphoreTake(s_media_mutex, portMAX_DELAY);
+    if (!tud_mounted()) {
+        s_media.valid = false;
+        s_media.has_vol = false;
+        s_media.title[0] = '\0';
+        s_media.artist[0] = '\0';
+    }
     *out = s_media;
     xSemaphoreGive(s_media_mutex);
 }

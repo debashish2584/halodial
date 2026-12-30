@@ -52,6 +52,7 @@ set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\HaloDial-Br
   echo sh.Run "pythonw ""%DIR%\halodial_media_bridge.py""", 0, False
 ) > "%STARTUP%"
 
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*halodial_media_bridge.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 start "" pythonw "%DIR%\halodial_media_bridge.py"
 echo.
 echo Done! HaloDial Media Bridge is now running and will start on every login.

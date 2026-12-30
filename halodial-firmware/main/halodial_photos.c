@@ -35,6 +35,8 @@ static bool s_has_img = false;
 static uint16_t s_interval_sec = 30; /* 0 = off */
 static int s_cur_idx = -1;
 static int64_t s_last_change_ms = 0;
+static volatile bool s_reload_needed = false;
+static volatile uint32_t s_img_gen = 0;
 
 static inline int64_t now_ms(void)
 {
@@ -171,13 +173,14 @@ esp_err_t halodial_photos_init(void)
         nvs_close(h);
     }
 
-    /* Decode first photo right away if present */
+    /* Decode first photo right away if present (runs before LVGL starts) */
     char names[HALODIAL_MAX_PHOTOS][16];
     int cnt = list_locked(names, HALODIAL_MAX_PHOTOS);
     if (cnt > 0 && s_interval_sec > 0) {
         if (decode_file_locked(names[0])) {
             s_cur_idx = 0;
             s_last_change_ms = now_ms();
+            s_img_gen++;
         }
     }
     ESP_LOGI(TAG, "Photos ready: %d stored, interval=%us", cnt, (unsigned)s_interval_sec);
@@ -249,12 +252,9 @@ esp_err_t halodial_photos_save(const uint8_t *jpeg_data, size_t len, char *out_n
         out_name[out_len - 1] = '\0';
     }
 
-    /* Immediately preview the newly uploaded photo if it's the first one */
+    /* Defer JPEG decode to main/LVGL thread to avoid racing with rendering */
     if (!s_has_img && s_interval_sec > 0) {
-        if (decode_file_locked(fname)) {
-            s_cur_idx = 0;
-            s_last_change_ms = now_ms();
-        }
+        s_reload_needed = true;
     }
     xSemaphoreGive(s_mutex);
     ESP_LOGI(TAG, "Saved photo %s (%u bytes)", fname, (unsigned)len);
@@ -268,15 +268,8 @@ esp_err_t halodial_photos_delete(const char *name)
     snprintf(path, sizeof(path), PHOTOS_MOUNT "/%s", name);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     int rc = unlink(path);
-    char names[HALODIAL_MAX_PHOTOS][16];
-    int cnt = list_locked(names, HALODIAL_MAX_PHOTOS);
-    if (cnt == 0) {
-        s_has_img = false;
-        s_cur_idx = -1;
-    } else if (s_cur_idx >= cnt) {
-        s_cur_idx = 0;
-        decode_file_locked(names[0]);
-        s_last_change_ms = now_ms();
+    if (rc == 0) {
+        s_reload_needed = true;
     }
     xSemaphoreGive(s_mutex);
     return (rc == 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
@@ -292,15 +285,13 @@ esp_err_t halodial_photos_clear(void)
         snprintf(path, sizeof(path), PHOTOS_MOUNT "/%s", names[i]);
         unlink(path);
     }
-    s_has_img = false;
-    s_cur_idx = -1;
+    s_reload_needed = true;
     xSemaphoreGive(s_mutex);
     return ESP_OK;
 }
 
 void halodial_photos_set_interval(uint16_t seconds)
 {
-    s_interval_sec = seconds;
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u16(h, "slide_sec", seconds);
@@ -308,17 +299,8 @@ void halodial_photos_set_interval(uint16_t seconds)
         nvs_close(h);
     }
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (seconds == 0) {
-        s_has_img = false;
-    } else {
-        char names[HALODIAL_MAX_PHOTOS][16];
-        int cnt = list_locked(names, HALODIAL_MAX_PHOTOS);
-        if (cnt > 0 && !s_has_img) {
-            s_cur_idx = 0;
-            decode_file_locked(names[0]);
-            s_last_change_ms = now_ms();
-        }
-    }
+    s_interval_sec = seconds;
+    s_reload_needed = true;
     xSemaphoreGive(s_mutex);
 }
 
@@ -330,6 +312,11 @@ uint16_t halodial_photos_get_interval(void)
 const lv_img_dsc_t *halodial_photos_get_current_img(void)
 {
     return s_has_img ? &s_img_dsc : NULL;
+}
+
+uint32_t halodial_photos_get_generation(void)
+{
+    return s_img_gen;
 }
 
 bool halodial_photos_show_index(int index)
@@ -344,6 +331,7 @@ bool halodial_photos_show_index(int index)
         if (ok) {
             s_cur_idx = idx;
             s_last_change_ms = now_ms();
+            s_img_gen++;
         }
     }
     xSemaphoreGive(s_mutex);
@@ -352,24 +340,55 @@ bool halodial_photos_show_index(int index)
 
 bool halodial_photos_tick(void)
 {
-    if (s_interval_sec == 0) return false;
     int64_t t = now_ms();
-    if (s_has_img && (t - s_last_change_ms) < (int64_t)s_interval_sec * 1000LL) {
-        return false;
+    bool reload = s_reload_needed;
+    uint16_t iv = s_interval_sec;
+
+    if (!reload) {
+        if (iv == 0) return false;
+        if (s_has_img && (t - s_last_change_ms) < (int64_t)iv * 1000LL) {
+            return false;
+        }
     }
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    reload = s_reload_needed;
+    s_reload_needed = false;
+    iv = s_interval_sec;
+    bool changed = false;
+
+    if (iv == 0) {
+        if (s_has_img) {
+            s_has_img = false;
+            s_cur_idx = -1;
+            s_img_gen++;
+            changed = true;
+        }
+        xSemaphoreGive(s_mutex);
+        return changed;
+    }
+
     char names[HALODIAL_MAX_PHOTOS][16];
     int cnt = list_locked(names, HALODIAL_MAX_PHOTOS);
-    bool changed = false;
-    if (cnt > 0) {
-        int next = (s_cur_idx + 1) % cnt;
-        if (!s_has_img || next != s_cur_idx) {
-            changed = decode_file_locked(names[next]);
-            if (changed) {
-                s_cur_idx = next;
-                s_last_change_ms = t;
-            }
+    if (cnt == 0) {
+        if (s_has_img) {
+            s_has_img = false;
+            s_cur_idx = -1;
+            s_img_gen++;
+            changed = true;
+        }
+        xSemaphoreGive(s_mutex);
+        return changed;
+    }
+
+    int target = reload ? ((s_cur_idx >= 0 && s_cur_idx < cnt) ? s_cur_idx : 0)
+                        : ((s_cur_idx + 1) % cnt);
+    if (reload || !s_has_img || target != s_cur_idx) {
+        if (decode_file_locked(names[target])) {
+            s_cur_idx = target;
+            s_last_change_ms = t;
+            s_img_gen++;
+            changed = true;
         }
     }
     xSemaphoreGive(s_mutex);
