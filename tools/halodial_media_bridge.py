@@ -4,7 +4,7 @@ HaloDial Cross-Platform Now-Playing + Master Volume Bridge
 ==========================================================
 Works identically on Windows, macOS, and Linux.
 
-Auto-detects the HaloDial CDC serial port (USB VID:PID 303A:4005) and sends
+Auto-detects the HaloDial CDC serial port (USB VID:PID 303A:4007, legacy 303A:4005) and sends
 1-line JSON updates whenever the active track, play state, or volume changes:
   {"title":"...","artist":"...","playing":true,"vol":64,"muted":false}
 
@@ -29,16 +29,20 @@ import serial
 import serial.tools.list_ports
 
 HALODIAL_VID = 0x303A
-HALODIAL_PID = 0x4005
+HALODIAL_PIDS = {0x4007, 0x4005}  # 4007 = CDC+HID+MSC, 4005 = legacy CDC+HID
+HALODIAL_SERIAL = "HD0001"
 POLL_INTERVAL_S = 1.0
 
 
 def find_halodial_port() -> str | None:
     for p in serial.tools.list_ports.comports():
-        if p.vid == HALODIAL_VID and p.pid == HALODIAL_PID:
+        if p.vid == HALODIAL_VID and (
+            p.pid in HALODIAL_PIDS or p.serial_number == HALODIAL_SERIAL
+        ):
             return p.device
-        if p.description and "halodial" in p.description.lower():
-            return p.device
+        for field in (p.product, p.manufacturer, p.description):
+            if field and "halodial" in field.lower():
+                return p.device
     return None
 
 
