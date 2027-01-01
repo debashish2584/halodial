@@ -40,12 +40,21 @@ static const wiz_name_map_t s_known_names[] = {
 };
 
 static SemaphoreHandle_t s_wiz_mutex = NULL;
+static TaskHandle_t s_wiz_task_handle = NULL;
 static halodial_wiz_bulb_t s_bulbs[WIZ_MAX_BULBS];
 static int s_bulb_count = 0;
 
 static volatile bool s_discover_req = true;
+static volatile bool s_sync_req = false;
+static volatile uint32_t s_wiz_seq = 0;
 static volatile bool s_cmd_dirty[WIZ_MAX_BULBS];
+static int64_t s_last_cmd_ms[WIZ_MAX_BULBS] = { 0 };
 static char s_pending_json[WIZ_MAX_BULBS][160];
+/* Keep large UDP RX/scratch buffers static (single wiz_task -> saves >1.8 KB stack!) */
+static char s_disc_rx[1024];
+static char s_loop_rx[512];
+static char s_sync_ips[WIZ_MAX_BULBS][16];
+static char s_cmd_payload[160];
 
 static inline int64_t now_ms(void)
 {
@@ -173,22 +182,26 @@ static void parse_wiz_reply(const char *ip, const char *json)
             ESP_LOGI(TAG, "Discovered '%s' (%s) at %s [%s, %s]",
                      b->name, b->mac, b->ip, b->module, b->is_rgb ? "RGB+TW" : "TW");
         } else if (strcmp(method->valuestring, "getPilot") == 0) {
-            cJSON *st = cJSON_GetObjectItem(res, "state");
-            cJSON *dim = cJSON_GetObjectItem(res, "dimming");
-            cJSON *temp = cJSON_GetObjectItem(res, "temp");
-            cJSON *r = cJSON_GetObjectItem(res, "r");
-            cJSON *g = cJSON_GetObjectItem(res, "g");
-            cJSON *bl = cJSON_GetObjectItem(res, "b");
-            if (cJSON_IsBool(st)) b->state = cJSON_IsTrue(st);
-            if (cJSON_IsNumber(dim)) b->dimming = (uint8_t)dim->valueint;
-            if (cJSON_IsNumber(temp)) b->temp_k = (uint16_t)temp->valueint;
-            if (cJSON_IsNumber(r) && cJSON_IsNumber(g) && cJSON_IsNumber(bl)) {
-                b->r = (uint8_t)r->valueint;
-                b->g = (uint8_t)g->valueint;
-                b->b = (uint8_t)bl->valueint;
-                if (b->r || b->g || b->b) {
-                    b->is_rgb = true;
+            /* Guard against stale getPilot replies rubber-banding active user commands */
+            if (!s_cmd_dirty[idx] && (now_ms() - s_last_cmd_ms[idx]) >= 600) {
+                cJSON *st = cJSON_GetObjectItem(res, "state");
+                cJSON *dim = cJSON_GetObjectItem(res, "dimming");
+                cJSON *temp = cJSON_GetObjectItem(res, "temp");
+                cJSON *r = cJSON_GetObjectItem(res, "r");
+                cJSON *g = cJSON_GetObjectItem(res, "g");
+                cJSON *bl = cJSON_GetObjectItem(res, "b");
+                if (cJSON_IsBool(st)) b->state = cJSON_IsTrue(st);
+                if (cJSON_IsNumber(dim)) b->dimming = (uint8_t)dim->valueint;
+                if (cJSON_IsNumber(temp)) b->temp_k = (uint16_t)temp->valueint;
+                if (cJSON_IsNumber(r) && cJSON_IsNumber(g) && cJSON_IsNumber(bl)) {
+                    b->r = (uint8_t)r->valueint;
+                    b->g = (uint8_t)g->valueint;
+                    b->b = (uint8_t)bl->valueint;
+                    if (b->r || b->g || b->b) {
+                        b->is_rgb = true;
+                    }
                 }
+                s_wiz_seq++;
             }
             if (b->name[0] == '\0') {
                 resolve_name(b->mac, b->is_rgb, b->name, sizeof(b->name));
@@ -211,16 +224,15 @@ static void run_discovery(int sock)
         send_udp(sock, "255.255.255.255", pilot_msg);
 
         int64_t end = now_ms() + (WIZ_DISCOVER_MS / 2);
-        char rx[1024];
         while (now_ms() < end) {
             struct sockaddr_in src = { 0 };
             socklen_t slen = sizeof(src);
-            int n = recvfrom(sock, rx, sizeof(rx) - 1, 0, (struct sockaddr *)&src, &slen);
+            int n = recvfrom(sock, s_disc_rx, sizeof(s_disc_rx) - 1, 0, (struct sockaddr *)&src, &slen);
             if (n > 0) {
-                rx[n] = '\0';
+                s_disc_rx[n] = '\0';
                 char ip[16];
                 inet_ntop(AF_INET, &src.sin_addr, ip, sizeof(ip));
-                parse_wiz_reply(ip, rx);
+                parse_wiz_reply(ip, s_disc_rx);
             }
         }
     }
@@ -258,7 +270,8 @@ static void wiz_task(void *arg)
             if (sock >= 0) {
                 int bcast = 1;
                 setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
-                struct timeval tv = { .tv_sec = 0, .tv_usec = 150000 };
+                /* Short 30 ms recv timeout so instant getPilot sync & knob commands stay ultra-responsive */
+                struct timeval tv = { .tv_sec = 0, .tv_usec = 30000 };
                 setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             } else {
                 vTaskDelay(pdMS_TO_TICKS(1000));
@@ -268,7 +281,38 @@ static void wiz_task(void *arg)
 
         if (s_discover_req) {
             s_discover_req = false;
+            s_sync_req = false;
             run_discovery(sock);
+            s_wiz_seq++;
+        }
+
+        /* Fast unicast live status poll (triggered when entering Light screen or every 3 s while viewing) */
+        if (s_sync_req) {
+            s_sync_req = false;
+            int64_t ts = now_ms();
+            int cnt_now = 0;
+            memset(s_sync_ips, 0, sizeof(s_sync_ips));
+            xSemaphoreTake(s_wiz_mutex, portMAX_DELAY);
+            cnt_now = s_bulb_count;
+            for (int i = 0; i < cnt_now; i++) {
+                if (s_bulbs[i].online && s_bulbs[i].ip[0] &&
+                    !s_cmd_dirty[i] && (ts - s_last_cmd_ms[i]) >= 700) {
+                    strncpy(s_sync_ips[i], s_bulbs[i].ip, sizeof(s_sync_ips[i]) - 1);
+                }
+            }
+            xSemaphoreGive(s_wiz_mutex);
+
+            if (cnt_now == 0) {
+                run_discovery(sock);
+                s_wiz_seq++;
+            } else {
+                static const char *pilot_msg = "{\"method\":\"getPilot\",\"params\":{}}";
+                for (int i = 0; i < cnt_now; i++) {
+                    if (s_sync_ips[i][0]) {
+                        send_udp(sock, s_sync_ips[i], pilot_msg);
+                    }
+                }
+            }
         }
 
         /* Flush any pending rate-limited setPilot commands */
@@ -276,35 +320,37 @@ static void wiz_task(void *arg)
         for (int i = 0; i < WIZ_MAX_BULBS; i++) {
             if (s_cmd_dirty[i] && (t - last_send_ms[i]) >= WIZ_RATE_LIMIT_MS) {
                 char ip[16] = { 0 };
-                char payload[160] = { 0 };
+                s_cmd_payload[0] = '\0';
                 xSemaphoreTake(s_wiz_mutex, portMAX_DELAY);
                 if (i < s_bulb_count && s_bulbs[i].online) {
                     strncpy(ip, s_bulbs[i].ip, sizeof(ip) - 1);
-                    strncpy(payload, s_pending_json[i], sizeof(payload) - 1);
+                    strncpy(s_cmd_payload, s_pending_json[i], sizeof(s_cmd_payload) - 1);
+                    s_cmd_payload[sizeof(s_cmd_payload) - 1] = '\0';
                 }
                 s_cmd_dirty[i] = false;
                 xSemaphoreGive(s_wiz_mutex);
 
-                if (ip[0] && payload[0]) {
-                    send_udp(sock, ip, payload);
+                if (ip[0] && s_cmd_payload[0]) {
+                    send_udp(sock, ip, s_cmd_payload);
                     last_send_ms[i] = t;
                 }
             }
         }
 
-        /* Drain incoming replies quietly */
-        char rx[512];
-        struct sockaddr_in src = { 0 };
-        socklen_t slen = sizeof(src);
-        int n = recvfrom(sock, rx, sizeof(rx) - 1, 0, (struct sockaddr *)&src, &slen);
-        if (n > 0) {
-            rx[n] = '\0';
+        /* Drain all available UDP replies (getPilot responses arrive in ~3-10 ms on LAN) */
+        for (int rcnt = 0; rcnt < 8; rcnt++) {
+            struct sockaddr_in src = { 0 };
+            socklen_t slen = sizeof(src);
+            int flags = (rcnt == 0) ? 0 : MSG_DONTWAIT;
+            int n = recvfrom(sock, s_loop_rx, sizeof(s_loop_rx) - 1, flags, (struct sockaddr *)&src, &slen);
+            if (n <= 0) break;
+            s_loop_rx[n] = '\0';
             char ip[16];
             inet_ntop(AF_INET, &src.sin_addr, ip, sizeof(ip));
-            parse_wiz_reply(ip, rx);
+            parse_wiz_reply(ip, s_loop_rx);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(15));
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
@@ -313,13 +359,29 @@ esp_err_t halodial_wiz_init(void)
 {
     s_wiz_mutex = xSemaphoreCreateMutex();
     if (!s_wiz_mutex) return ESP_ERR_NO_MEM;
-    xTaskCreatePinnedToCore(wiz_task, "wiz_task", 4096, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(wiz_task, "wiz_task", 8192, NULL, 4, &s_wiz_task_handle, 0);
     return ESP_OK;
+}
+
+uint32_t halodial_wiz_get_stack_hwm(void)
+{
+    if (!s_wiz_task_handle) return 0;
+    return (uint32_t)uxTaskGetStackHighWaterMark(s_wiz_task_handle);
 }
 
 void halodial_wiz_trigger_discovery(void)
 {
     s_discover_req = true;
+}
+
+void halodial_wiz_request_sync(void)
+{
+    s_sync_req = true;
+}
+
+uint32_t halodial_wiz_get_seq(void)
+{
+    return s_wiz_seq;
 }
 
 int halodial_wiz_get_count(void)
@@ -353,6 +415,7 @@ void halodial_wiz_set_power(int index, bool on)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":%s}}",
                  on ? "true" : "false");
+        s_last_cmd_ms[index] = now_ms();
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);
@@ -371,6 +434,7 @@ void halodial_wiz_set_dimming(int index, uint8_t dimming)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%u}}",
                  (unsigned)dimming);
+        s_last_cmd_ms[index] = now_ms();
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);
@@ -388,6 +452,7 @@ void halodial_wiz_set_temp(int index, uint16_t temp_k)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"temp\":%u,\"dimming\":%u}}",
                  (unsigned)temp_k, (unsigned)s_bulbs[index].dimming);
+        s_last_cmd_ms[index] = now_ms();
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);
@@ -405,6 +470,7 @@ void halodial_wiz_set_rgb(int index, uint8_t r, uint8_t g, uint8_t b)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"r\":%u,\"g\":%u,\"b\":%u,\"dimming\":%u}}",
                  (unsigned)r, (unsigned)g, (unsigned)b, (unsigned)s_bulbs[index].dimming);
+        s_last_cmd_ms[index] = now_ms();
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);
@@ -422,6 +488,7 @@ void halodial_wiz_set_scene(int index, uint8_t scene_id, uint8_t dimming)
         snprintf(s_pending_json[index], sizeof(s_pending_json[index]),
                  "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"sceneId\":%u,\"dimming\":%u}}",
                  (unsigned)scene_id, (unsigned)dimming);
+        s_last_cmd_ms[index] = now_ms();
         s_cmd_dirty[index] = true;
     }
     xSemaphoreGive(s_wiz_mutex);

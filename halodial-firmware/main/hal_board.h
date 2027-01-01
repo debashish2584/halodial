@@ -49,6 +49,12 @@ bool hal_get_always_on(void);
 void hal_set_home_now_playing(bool enabled);
 bool hal_get_home_now_playing(void);
 
+/** Home screen style: false = Photo Slideshow + Digital Clock (default),
+ *  true = Minimalist Analog Clock with neon dot + fading trail (no digital clock).
+ *  Persisted in NVS so it survives reboots. */
+void hal_set_home_analog(bool enabled);
+bool hal_get_home_analog(void);
+
 /** Read accumulated rotary encoder steps since last call (+CW / -CCW). */
 int32_t hal_encoder_take_delta(void);
 

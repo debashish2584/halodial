@@ -26,6 +26,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "esp_timer.h"
@@ -50,6 +51,10 @@
 #define COL_BORDER      lv_color_hex(0x334155)
 #define COL_WARM        lv_color_hex(0xFFB357)
 #define COL_COOL        lv_color_hex(0xDCEEFF)
+#define COL_NEON_ORG    lv_color_hex(0xFF8A2B)
+#define COL_NEON_BLOOM  lv_color_hex(0xF97316)
+#define COL_NEON_HOT    lv_color_hex(0xFFE0B2)
+#define COL_NEON_EMBER  lv_color_hex(0x9A3412)
 
 static halodial_screen_t s_screen = HALODIAL_SCREEN_HOME;
 static halodial_screen_t s_prev_screen = HALODIAL_SCREEN_HOME;
@@ -68,6 +73,9 @@ static lv_obj_t *s_settings_grp = NULL;
 
 /* Home widgets */
 static lv_obj_t *s_bg_photo = NULL;
+static lv_obj_t *s_home_ring = NULL;
+static lv_obj_t *s_analog_rail = NULL;
+static lv_obj_t *s_analog_face = NULL;
 static lv_obj_t *s_lbl_time = NULL;
 static lv_obj_t *s_lbl_date = NULL;
 static lv_obj_t *s_wx_pill = NULL;
@@ -84,6 +92,26 @@ static lv_obj_t *s_setup_qr_box = NULL;
 static lv_obj_t *s_setup_qr = NULL;
 static uint32_t s_last_photo_gen = 0xFFFFFFFFu;
 static bool s_portal_was_active = false;
+static bool s_home_time_synced = false;
+static int8_t s_applied_home_analog = -1; /* -1 unapplied, 0 photo, 1 analog */
+
+/* Analog Clock state (sub-millisecond continuous polar neon light-trail shader -> 60 FPS!) */
+#define ANALOG_ORBIT_R      221.0f
+#define ANALOG_TRAIL_DEG    78.0f
+#define ANALOG_TRAIL_RAD    (78.0f * 0.0174532925f)
+#define ANALOG_BAND_HALF    17.0f
+#define EXP_LUT_SIZE        128
+#define EXP_LUT_MAX_X       6.0f
+
+static uint8_t s_exp_lut[EXP_LUT_SIZE];
+static int16_t s_analog_mark_xy[12][4];
+static bool s_analog_marks_inited = false;
+static float s_analog_sec_f = 0.0f;
+static float s_analog_min_f = 0.0f;
+static float s_analog_hour_f = 0.0f;
+static float s_analog_prev_sec_f = -1.0f;
+static int s_analog_last_hand_bucket = -1;
+static int64_t s_last_analog_ms = 0;
 
 /* Light widgets */
 static lv_obj_t *s_light_arc = NULL;
@@ -102,6 +130,9 @@ static lv_obj_t *s_light_btn_next = NULL;
 static lv_obj_t *s_light_presets[4] = { NULL };
 static int s_light_active_preset = -1;
 static int64_t s_last_touch_ctrl_ms = 0;
+static uint32_t s_last_wiz_seq = 0xFFFFFFFFu;
+static int64_t s_last_wiz_poll_ms = 0;
+static void refresh_light_ui(void);
 
 /* Media widgets */
 static lv_obj_t *s_media_arc = NULL;
@@ -159,6 +190,8 @@ static lv_obj_t *s_set_sub_ao = NULL;
 static lv_obj_t *s_set_tile_np = NULL;
 static lv_obj_t *s_set_sub_np = NULL;
 static lv_obj_t *s_set_sub_qr = NULL;
+static lv_obj_t *s_set_btn_mode = NULL;
+static lv_obj_t *s_set_lbl_mode = NULL;
 static lv_obj_t *s_set_btn_wifi = NULL;
 static lv_obj_t *s_set_lbl_wifi = NULL;
 static int64_t s_wifi_confirm_until_ms = 0;
@@ -202,6 +235,347 @@ static void init_arc_notches(void)
         s_notch_xy[i][3] = (int16_t)lroundf(240.0f + 230.0f * sn);
     }
     s_notch_inited = true;
+}
+
+static inline float fast_exp_neg(float x)
+{
+    if (!(x > 0.0f)) return 1.0f;
+    if (!(x < EXP_LUT_MAX_X)) return 0.0f;
+    int idx = (int)(x * ((float)(EXP_LUT_SIZE - 1) / EXP_LUT_MAX_X));
+    if (idx < 0) idx = 0;
+    if (idx >= EXP_LUT_SIZE) idx = EXP_LUT_SIZE - 1;
+    return (float)s_exp_lut[idx] * (1.0f / 255.0f);
+}
+
+static void init_analog_markers(void)
+{
+    if (s_analog_marks_inited) return;
+    for (int i = 0; i < 12; i++) {
+        float deg = -90.0f + (float)i * 30.0f;
+        float rad = deg * 0.0174532925f;
+        float cs = cosf(rad), sn = sinf(rad);
+        /* Placed cleanly at r=194..204 so 12-o'clock stays clear of both the neon bloom (r=204..238) and top pills (y=44) */
+        float r_in = ((i % 3) == 0) ? 195.0f : 199.0f;
+        float r_out = 204.0f;
+        s_analog_mark_xy[i][0] = (int16_t)lroundf(240.0f + r_in * cs);
+        s_analog_mark_xy[i][1] = (int16_t)lroundf(240.0f + r_in * sn);
+        s_analog_mark_xy[i][2] = (int16_t)lroundf(240.0f + r_out * cs);
+        s_analog_mark_xy[i][3] = (int16_t)lroundf(240.0f + r_out * sn);
+    }
+    /* 128-byte exp(-x) LUT for x in [0, 6.0] -> zero libm expf() calls per pixel */
+    for (int i = 0; i < EXP_LUT_SIZE; i++) {
+        float x = ((float)i / (float)(EXP_LUT_SIZE - 1)) * EXP_LUT_MAX_X;
+        float e = expf(-x);
+        /* Smooth zero floor at the very end so outer neon bloom never shows a hard boundary */
+        float w = 1.0f - ((float)i / (float)(EXP_LUT_SIZE - 1));
+        int v = (int)lroundf(e * (w > 0.15f ? 1.0f : (w / 0.15f)) * 255.0f);
+        s_exp_lut[i] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+    }
+    s_analog_marks_inited = true;
+}
+
+static bool area_intersects(const lv_area_t *a, lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2)
+{
+    return !(x2 < a->x1 || x1 > a->x2 || y2 < a->y1 || y1 > a->y2);
+}
+
+static void draw_filled_circle(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy, int16_t r,
+                               lv_color_t col, lv_opa_t opa, lv_color_t border_col, int16_t border_w)
+{
+    lv_area_t a = { (lv_coord_t)(cx - r), (lv_coord_t)(cy - r), (lv_coord_t)(cx + r), (lv_coord_t)(cy + r) };
+    if (!area_intersects(draw_ctx->clip_area, a.x1 - 2, a.y1 - 2, a.x2 + 2, a.y2 + 2)) return;
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    rd.radius = LV_RADIUS_CIRCLE;
+    rd.bg_color = col;
+    rd.bg_opa = opa;
+    rd.border_color = border_col;
+    rd.border_width = border_w;
+    rd.border_opa = (border_w > 0) ? LV_OPA_COVER : LV_OPA_TRANSP;
+    lv_draw_rect(draw_ctx, &rd, &a);
+}
+
+static void analog_arc_bbox(float head_deg, float start_off_deg, float end_off_deg, int16_t pad, lv_area_t *out)
+{
+    float minx = 480.0f, maxx = 0.0f, miny = 480.0f, maxy = 0.0f;
+    const int steps = 12;
+    for (int i = 0; i <= steps; i++) {
+        float off = start_off_deg + (end_off_deg - start_off_deg) * ((float)i / (float)steps);
+        float rad = (head_deg - off) * 0.0174532925f;
+        float x = 240.0f + ANALOG_ORBIT_R * cosf(rad);
+        float y = 240.0f + ANALOG_ORBIT_R * sinf(rad);
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+    }
+    int16_t x1 = (int16_t)floorf(minx) - pad;
+    int16_t y1 = (int16_t)floorf(miny) - pad;
+    int16_t x2 = (int16_t)ceilf(maxx) + pad;
+    int16_t y2 = (int16_t)ceilf(maxy) + pad;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 > 479) x2 = 479;
+    if (y2 > 479) y2 = 479;
+    out->x1 = x1;
+    out->y1 = y1;
+    out->x2 = x2;
+    out->y2 = y2;
+}
+
+static void invalidate_analog_comet(float sec_f)
+{
+    float head_deg = -90.0f + (sec_f / 60.0f) * 360.0f;
+    lv_area_t b1, b2;
+    /* Split into 2 tight sub-boxes so curved corners flush ~40% fewer pixels */
+    analog_arc_bbox(head_deg, 0.0f, ANALOG_TRAIL_DEG * 0.5f, 18, &b1);
+    analog_arc_bbox(head_deg, ANALOG_TRAIL_DEG * 0.5f, ANALOG_TRAIL_DEG, 14, &b2);
+    lv_obj_invalidate_area(s_analog_face, &b1);
+    lv_obj_invalidate_area(s_analog_face, &b2);
+}
+
+static void draw_polar_neon_comet(lv_draw_ctx_t *draw_ctx, float sec_f)
+{
+    if (!draw_ctx || !draw_ctx->buf || !draw_ctx->buf_area || !draw_ctx->clip_area) return;
+
+    float head_deg = -90.0f + (sec_f / 60.0f) * 360.0f;
+    lv_area_t bbox;
+    analog_arc_bbox(head_deg, 0.0f, ANALOG_TRAIL_DEG, (int16_t)ANALOG_BAND_HALF + 1, &bbox);
+
+    lv_area_t area;
+    if (!_lv_area_intersect(&area, draw_ctx->clip_area, &bbox)) return;
+    if (!_lv_area_intersect(&area, &area, draw_ctx->buf_area)) return;
+
+    const float head_rad = head_deg * 0.0174532925f;
+    const float hx = cosf(head_rad), hy = sinf(head_rad);
+    const float head_x = 240.0f + ANALOG_ORBIT_R * hx;
+    const float head_y = 240.0f + ANALOG_ORBIT_R * hy;
+
+    const float r_min2 = (ANALOG_ORBIT_R - ANALOG_BAND_HALF) * (ANALOG_ORBIT_R - ANALOG_BAND_HALF);
+    const float r_max2 = (ANALOG_ORBIT_R + ANALOG_BAND_HALF) * (ANALOG_ORBIT_R + ANALOG_BAND_HALF);
+    const float r2_center = ANALOG_ORBIT_R * ANALOG_ORBIT_R;
+    const float inv_2r = 1.0f / (2.0f * ANALOG_ORBIT_R);
+    const float inv_trail = 1.0f / ANALOG_TRAIL_RAD;
+    const float orb_r2_max = ANALOG_BAND_HALF * ANALOG_BAND_HALF;
+
+    lv_color_t *buf = (lv_color_t *)draw_ctx->buf;
+    const lv_coord_t buf_w = lv_area_get_width(draw_ctx->buf_area);
+    const lv_coord_t buf_x1 = draw_ctx->buf_area->x1;
+    const lv_coord_t buf_y1 = draw_ctx->buf_area->y1;
+
+    for (lv_coord_t py = area.y1; py <= area.y2; py++) {
+        const float dy = (float)py - 240.0f;
+        const float dy2 = dy * dy;
+        const float oy = (float)py - head_y;
+        const float oy2 = oy * oy;
+        lv_color_t *row = buf + (py - buf_y1) * buf_w + (area.x1 - buf_x1);
+
+        for (lv_coord_t px = area.x1; px <= area.x2; px++, row++) {
+            const float dx = (float)px - 240.0f;
+            const float r2 = dx * dx + dy2;
+            if (r2 < r_min2 || r2 > r_max2) continue;
+
+            float core = 0.0f;
+            float glow = 0.0f;
+
+            /* 1. Continuous polar neon light beam (zero beads / zero seams) */
+            const float dot_par = dx * hx + dy * hy;
+            const float dot_ccw = dx * hy - dy * hx;
+            if (dot_ccw >= 0.0f && dot_par > 0.0f) {
+                float alpha;
+                if (dot_ccw <= dot_par) {
+                    float z = dot_ccw / dot_par;
+                    float z2 = z * z;
+                    alpha = z * (0.999866f - z2 * (0.3302995f - 0.180141f * z2));
+                } else {
+                    float z = dot_par / dot_ccw;
+                    float z2 = z * z;
+                    alpha = 1.5707963f - z * (0.999866f - z2 * (0.3302995f - 0.180141f * z2));
+                }
+                if (alpha < ANALOG_TRAIL_RAD) {
+                    const float u = 1.0f - alpha * inv_trail;
+                    const float dr = fabsf((r2 - r2_center) * inv_2r);
+                    const float dr2 = dr * dr;
+                    const float cw = 0.9f + 2.3f * u;    /* 0.9 -> 3.2 px silky laser core */
+                    const float gw = 3.0f + 7.0f * u;    /* 3.0 -> 10.0 px soft neon halo */
+                    const float u_f = u * u * (0.35f + 0.65f * u);
+                    core = fast_exp_neg(dr2 / (cw * cw)) * (u_f * 0.88f);
+                    glow = fast_exp_neg(dr2 / (gw * gw)) * (u_f * 0.78f);
+                }
+            }
+
+            /* 2. Seamless leading neon-orange orb (C1 matched halo sigma = 10 px -> 0 shelf!) */
+            const float ox = (float)px - head_x;
+            const float od2 = ox * ox + oy2;
+            if (od2 < orb_r2_max) {
+                float c_orb = fast_exp_neg(od2 * (1.0f / 20.0f)) * 1.15f;
+                float g_orb = fast_exp_neg(od2 * (1.0f / 100.0f)) * 0.85f;
+                if (c_orb > 1.0f) c_orb = 1.0f;
+                if (c_orb > core) core = c_orb;
+                if (g_orb > glow) glow = g_orb;
+            }
+
+            /* 3. Additive incandescent neon-orange RGB565 blend */
+            if (core > 0.008f || glow > 0.008f) {
+                int r = (int)row->ch.red   + (int)(glow * 31.0f + core * 31.0f);
+                int g = (int)row->ch.green + (int)(glow * 23.0f + core * 54.0f);
+                int b = (int)row->ch.blue  + (int)(glow *  1.5f + core * 20.5f);
+                if (r > 31) r = 31;
+                if (g > 63) g = 63;
+                if (b > 31) b = 31;
+                row->ch.red   = (uint16_t)r;
+                row->ch.green = (uint16_t)g;
+                row->ch.blue  = (uint16_t)b;
+            }
+        }
+    }
+}
+
+static void on_analog_draw(lv_event_t *e)
+{
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!draw_ctx || !draw_ctx->clip_area) return;
+    const lv_area_t *clip = draw_ctx->clip_area;
+
+    /* 1. 12 minimalist hour indices (clip-culled) */
+    lv_draw_line_dsc_t mdsc;
+    lv_draw_line_dsc_init(&mdsc);
+    mdsc.round_start = 1;
+    mdsc.round_end = 1;
+
+    for (int i = 0; i < 12; i++) {
+        int16_t x1 = s_analog_mark_xy[i][0], y1 = s_analog_mark_xy[i][1];
+        int16_t x2 = s_analog_mark_xy[i][2], y2 = s_analog_mark_xy[i][3];
+        int16_t bx1 = (x1 < x2) ? x1 : x2;
+        int16_t bx2 = (x1 > x2) ? x1 : x2;
+        int16_t by1 = (y1 < y2) ? y1 : y2;
+        int16_t by2 = (y1 > y2) ? y1 : y2;
+        if (!area_intersects(clip, bx1 - 4, by1 - 4, bx2 + 4, by2 + 4)) continue;
+
+        if (i == 0) {
+            mdsc.color = lv_color_hex(0xE0F2FE);
+            mdsc.width = 4;
+            mdsc.opa = LV_OPA_COVER;
+        } else if ((i % 3) == 0) {
+            mdsc.color = lv_color_hex(0x7DD3FC);
+            mdsc.width = 3;
+            mdsc.opa = LV_OPA_80;
+        } else {
+            mdsc.color = lv_color_hex(0x475569);
+            mdsc.width = 2;
+            mdsc.opa = LV_OPA_70;
+        }
+        lv_point_t p1 = { x1, y1 }, p2 = { x2, y2 };
+        lv_draw_line(draw_ctx, &mdsc, &p1, &p2);
+    }
+
+    /* 2. Hour & Minute hands (only when clip touches central 360x360 dial area) */
+    if (area_intersects(clip, 64, 64, 416, 416)) {
+        lv_draw_line_dsc_t hdsc;
+        lv_draw_line_dsc_init(&hdsc);
+        hdsc.round_start = 1;
+        hdsc.round_end = 1;
+
+        /* Hour hand */
+        float h_rad = (-90.0f + (s_analog_hour_f / 12.0f) * 360.0f) * 0.0174532925f;
+        float h_cs = cosf(h_rad), h_sn = sinf(h_rad);
+        lv_point_t h_p0 = { (lv_coord_t)lroundf(240.0f - 18.0f * h_cs), (lv_coord_t)lroundf(240.0f - 18.0f * h_sn) };
+        lv_point_t h_p1 = { (lv_coord_t)lroundf(240.0f + 106.0f * h_cs), (lv_coord_t)lroundf(240.0f + 106.0f * h_sn) };
+        lv_point_t h_in0 = { 240, 240 };
+        lv_point_t h_in1 = { (lv_coord_t)lroundf(240.0f + 92.0f * h_cs), (lv_coord_t)lroundf(240.0f + 92.0f * h_sn) };
+
+        hdsc.color = lv_color_hex(0x05080E);
+        hdsc.width = 11;
+        hdsc.opa = LV_OPA_50;
+        lv_draw_line(draw_ctx, &hdsc, &h_p0, &h_p1);
+
+        hdsc.color = COL_TEXT_MAIN;
+        hdsc.width = 8;
+        hdsc.opa = LV_OPA_COVER;
+        lv_draw_line(draw_ctx, &hdsc, &h_p0, &h_p1);
+
+        hdsc.color = lv_color_hex(0x7DD3FC);
+        hdsc.width = 2;
+        hdsc.opa = LV_OPA_80;
+        lv_draw_line(draw_ctx, &hdsc, &h_in0, &h_in1);
+
+        /* Minute hand */
+        float m_rad = (-90.0f + (s_analog_min_f / 60.0f) * 360.0f) * 0.0174532925f;
+        float m_cs = cosf(m_rad), m_sn = sinf(m_rad);
+        lv_point_t m_p0 = { (lv_coord_t)lroundf(240.0f - 24.0f * m_cs), (lv_coord_t)lroundf(240.0f - 24.0f * m_sn) };
+        lv_point_t m_p1 = { (lv_coord_t)lroundf(240.0f + 158.0f * m_cs), (lv_coord_t)lroundf(240.0f + 158.0f * m_sn) };
+        lv_point_t m_in0 = { 240, 240 };
+        lv_point_t m_in1 = { (lv_coord_t)lroundf(240.0f + 144.0f * m_cs), (lv_coord_t)lroundf(240.0f + 144.0f * m_sn) };
+
+        hdsc.color = lv_color_hex(0x05080E);
+        hdsc.width = 8;
+        hdsc.opa = LV_OPA_50;
+        lv_draw_line(draw_ctx, &hdsc, &m_p0, &m_p1);
+
+        hdsc.color = lv_color_hex(0xE0F2FE);
+        hdsc.width = 5;
+        hdsc.opa = LV_OPA_COVER;
+        lv_draw_line(draw_ctx, &hdsc, &m_p0, &m_p1);
+
+        hdsc.color = COL_ACCENT;
+        hdsc.width = 2;
+        hdsc.opa = LV_OPA_90;
+        lv_draw_line(draw_ctx, &hdsc, &m_in0, &m_in1);
+
+        /* Center metallic hub + neon-orange jewel core */
+        draw_filled_circle(draw_ctx, 240, 240, 9, lv_color_hex(0x0B111E), LV_OPA_COVER, COL_ACCENT, 2);
+        draw_filled_circle(draw_ctx, 240, 240, 3, COL_NEON_ORG, LV_OPA_COVER, COL_NEON_ORG, 0);
+    }
+
+    /* 3. Continuous 78 deg polar neon light-trail shader (zero beads / zero caterpillar / <1 ms!) */
+    draw_polar_neon_comet(draw_ctx, s_analog_sec_f);
+}
+
+static void apply_home_mode(bool analog, bool portal_active)
+{
+    if (!s_home_grp) return;
+    if (portal_active) {
+        if (s_bg_photo) lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+        if (s_home_ring) lv_obj_add_flag(s_home_ring, LV_OBJ_FLAG_HIDDEN);
+        if (s_analog_rail) lv_obj_add_flag(s_analog_rail, LV_OBJ_FLAG_HIDDEN);
+        if (s_analog_face) lv_obj_add_flag(s_analog_face, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    if (analog) {
+        /* Analog Clock mode: hide digital clock & photo slideshow; show neon analog face */
+        if (s_home_time_synced) {
+            struct timeval tv;
+            gettimeofday(&tv, NULL);
+            struct tm ti;
+            localtime_r(&tv.tv_sec, &ti);
+            s_analog_sec_f = (float)ti.tm_sec + (float)tv.tv_usec / 1000000.0f;
+            s_analog_min_f = (float)ti.tm_min + s_analog_sec_f / 60.0f;
+            s_analog_hour_f = (float)(ti.tm_hour % 12) + s_analog_min_f / 60.0f;
+        }
+        lv_obj_add_flag(s_lbl_time, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_home_ring, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_analog_rail, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_analog_face, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(s_lbl_date, LV_ALIGN_CENTER, 0, -78);
+        lv_obj_invalidate(s_analog_face);
+        s_analog_prev_sec_f = -1.0f;
+        s_analog_last_hand_bucket = -1;
+    } else {
+        /* Photo Slideshow + Digital Clock mode */
+        lv_obj_add_flag(s_analog_rail, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_analog_face, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_home_ring, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_lbl_time, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(s_lbl_date, LV_ALIGN_CENTER, 0, 22);
+        if (halodial_photos_get_current_img() != NULL) {
+            lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    s_applied_home_analog = analog ? 1 : 0;
 }
 
 static void on_arc_draw_notches(lv_event_t *e)
@@ -407,6 +781,8 @@ static void on_bulb_prev(lv_event_t *e)
         s_active_bulb = (s_active_bulb - 1 + cnt) % cnt;
         s_last_touch_ctrl_ms = 0;
         s_light_active_preset = -1;
+        halodial_wiz_request_sync();
+        refresh_light_ui();
     }
 }
 
@@ -418,6 +794,8 @@ static void on_bulb_next(lv_event_t *e)
         s_active_bulb = (s_active_bulb + 1) % cnt;
         s_last_touch_ctrl_ms = 0;
         s_light_active_preset = -1;
+        halodial_wiz_request_sync();
+        refresh_light_ui();
     }
 }
 
@@ -636,6 +1014,14 @@ static void refresh_settings_tiles(const char *ip_str)
     lv_obj_set_style_bg_opa(s_set_tile_np, hnp ? LV_OPA_20 : LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(s_set_sub_np, hnp ? COL_ACCENT : COL_TEXT_DIM, 0);
 
+    bool analog = hal_get_home_analog();
+    if (s_set_btn_mode && s_set_lbl_mode) {
+        label_set_if_changed(s_set_lbl_mode, analog ? "HOME: ANALOG CLOCK" : "HOME: PHOTO SLIDESHOW");
+        lv_obj_set_style_border_color(s_set_btn_mode, analog ? COL_NEON_ORG : COL_ACCENT, 0);
+        lv_obj_set_style_bg_color(s_set_btn_mode, analog ? lv_color_hex(0x23140B) : lv_color_hex(0x0D1B2A), 0);
+        lv_obj_set_style_text_color(s_set_lbl_mode, analog ? COL_NEON_HOT : COL_ACCENT, 0);
+    }
+
     if (ip_str) {
         label_set_if_changed(s_set_sub_qr, ip_str[0] ? ip_str : "Offline");
     }
@@ -663,6 +1049,15 @@ static void on_set_home_np(lv_event_t *e)
 {
     (void)e;
     hal_set_home_now_playing(!hal_get_home_now_playing());
+    refresh_settings_tiles(NULL);
+}
+
+static void on_set_home_mode(lv_event_t *e)
+{
+    (void)e;
+    bool next_analog = !hal_get_home_analog();
+    hal_set_home_analog(next_analog);
+    apply_home_mode(next_analog, s_portal_was_active);
     refresh_settings_tiles(NULL);
 }
 
@@ -705,20 +1100,32 @@ static void build_home_group(lv_obj_t *parent)
     lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
 
     /* Clean subtle luminous perimeter halo (NO watch ticks / NO seconds line) */
-    lv_obj_t *ring = lv_arc_create(s_home_grp);
-    lv_obj_set_size(ring, 456, 456);
-    lv_obj_center(ring);
-    lv_arc_set_rotation(ring, 215);
-    lv_arc_set_bg_angles(ring, 0, 360);
-    lv_arc_set_angles(ring, 0, 110);
-    lv_obj_set_style_arc_color(ring, COL_RING_TRACK, LV_PART_MAIN);
-    lv_obj_set_style_arc_opa(ring, LV_OPA_70, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(ring, 4, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(ring, COL_ACCENT, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(ring, LV_OPA_70, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(ring, 4, LV_PART_INDICATOR);
-    lv_obj_remove_style(ring, NULL, LV_PART_KNOB);
-    lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    s_home_ring = lv_arc_create(s_home_grp);
+    lv_obj_set_size(s_home_ring, 456, 456);
+    lv_obj_center(s_home_ring);
+    lv_arc_set_rotation(s_home_ring, 215);
+    lv_arc_set_bg_angles(s_home_ring, 0, 360);
+    lv_arc_set_angles(s_home_ring, 0, 110);
+    lv_obj_set_style_arc_color(s_home_ring, COL_RING_TRACK, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(s_home_ring, LV_OPA_70, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_home_ring, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_home_ring, COL_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s_home_ring, LV_OPA_70, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_home_ring, 4, LV_PART_INDICATOR);
+    lv_obj_remove_style(s_home_ring, NULL, LV_PART_KNOB);
+    lv_obj_clear_flag(s_home_ring, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Subtle dark circular orbit track for Analog Clock neon dot (hidden in Photo mode) */
+    s_analog_rail = lv_obj_create(s_home_grp);
+    lv_obj_set_size(s_analog_rail, 444, 444);
+    lv_obj_center(s_analog_rail);
+    lv_obj_set_style_radius(s_analog_rail, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_analog_rail, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_analog_rail, 2, 0);
+    lv_obj_set_style_border_color(s_analog_rail, lv_color_hex(0x182334), 0);
+    lv_obj_set_style_border_opa(s_analog_rail, LV_OPA_70, 0);
+    lv_obj_clear_flag(s_analog_rail, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_analog_rail, LV_OBJ_FLAG_HIDDEN);
 
     /* Hero 92 px Tabular Clock */
     s_lbl_time = lv_label_create(s_home_grp);
@@ -764,6 +1171,17 @@ static void build_home_group(lv_obj_t *parent)
     lv_label_set_long_mode(s_wx_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(s_wx_lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_wx_lbl, COL_TEXT_MAIN, 0);
+
+    /* Zero-RAM Analog Clock face (above subtle date/weather complications, below clickable NP pill) */
+    s_analog_face = lv_obj_create(s_home_grp);
+    lv_obj_set_size(s_analog_face, 480, 480);
+    lv_obj_center(s_analog_face);
+    lv_obj_set_style_bg_opa(s_analog_face, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_analog_face, 0, 0);
+    lv_obj_set_style_pad_all(s_analog_face, 0, 0);
+    lv_obj_clear_flag(s_analog_face, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_analog_face, on_analog_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_flag(s_analog_face, LV_OBJ_FLAG_HIDDEN);
 
     /* Home Now Playing pill (default ON, shown only when actively playing; tap -> Media) */
     s_home_np_pill = lv_obj_create(s_home_grp);
@@ -1337,7 +1755,25 @@ static void build_settings_group(lv_obj_t *parent)
     lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(hdr, COL_TEXT_DIM, 0);
     lv_obj_set_style_text_letter_space(hdr, 2, 0);
-    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 82);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 80);
+
+    /* Home Screen Mode selector pill: Photo Slideshow <-> Analog Clock */
+    s_set_btn_mode = lv_btn_create(s_settings_grp);
+    lv_obj_set_size(s_set_btn_mode, 224, 32);
+    lv_obj_set_style_radius(s_set_btn_mode, 16, 0);
+    lv_obj_set_style_bg_color(s_set_btn_mode, lv_color_hex(0x0D1B2A), 0);
+    lv_obj_set_style_border_width(s_set_btn_mode, 1, 0);
+    lv_obj_set_style_border_color(s_set_btn_mode, COL_ACCENT, 0);
+    lv_obj_set_style_pad_all(s_set_btn_mode, 0, 0);
+    lv_obj_align(s_set_btn_mode, LV_ALIGN_TOP_MID, 0, 108);
+    lv_obj_add_event_cb(s_set_btn_mode, on_set_home_mode, LV_EVENT_CLICKED, NULL);
+
+    s_set_lbl_mode = lv_label_create(s_set_btn_mode);
+    lv_label_set_text(s_set_lbl_mode, "HOME: PHOTO SLIDESHOW");
+    lv_obj_set_style_text_font(s_set_lbl_mode, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_set_lbl_mode, COL_ACCENT, 0);
+    lv_obj_set_style_text_letter_space(s_set_lbl_mode, 1, 0);
+    lv_obj_center(s_set_lbl_mode);
 
     /* 4 Quick Action Tiles */
     make_settings_tile(s_settings_grp, -76, -42, "Sleep Now", "Screen off", COL_TEXT_DIM, on_set_sleep_now, NULL);
@@ -1502,6 +1938,7 @@ static void build_global_overlays(lv_obj_t *scr)
 void halodial_ui_init(void)
 {
     init_arc_notches();
+    init_analog_markers();
 
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, COL_BG, 0);
@@ -1543,6 +1980,7 @@ void halodial_ui_init(void)
     build_global_overlays(scr);
 
     update_pills();
+    apply_home_mode(hal_get_home_analog(), false);
     refresh_settings_tiles(NULL);
     update_focus_visual(true);
 }
@@ -1579,7 +2017,12 @@ void halodial_ui_set_screen(halodial_screen_t screen)
         }
     }
 
-    if (s_screen == HALODIAL_SCREEN_SETTINGS) {
+    if (s_screen == HALODIAL_SCREEN_LIGHT) {
+        /* Immediately poll live WiZ status on LAN (~5-30 ms) and paint latest state */
+        s_last_wiz_poll_ms = now_ms();
+        halodial_wiz_request_sync();
+        refresh_light_ui();
+    } else if (s_screen == HALODIAL_SCREEN_SETTINGS) {
         refresh_settings_tiles(NULL);
     }
     update_pills();
@@ -1683,8 +2126,10 @@ void halodial_ui_update(const halodial_net_status_t *net,
         lv_obj_set_style_bg_color(s_dot_wifi, COL_AMBER, 0);
     }
 
-    /* Update Settings screen tiles (IP, Always-On, Home Media, confirm timeout) */
-    refresh_settings_tiles(net->wifi_connected ? net->ip : "");
+    /* Update Settings screen tiles only when visible (avoid hidden style work during Home animation) */
+    if (s_screen == HALODIAL_SCREEN_SETTINGS) {
+        refresh_settings_tiles(net->wifi_connected ? net->ip : "");
+    }
 
     /* Update Home screen */
     if (net->portal_active) {
@@ -1706,6 +2151,8 @@ void halodial_ui_update(const halodial_net_status_t *net,
         lv_obj_add_flag(s_lbl_date, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_wx_pill, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_home_np_pill, LV_OBJ_FLAG_HIDDEN);
+        apply_home_mode(hal_get_home_analog(), true);
+        s_applied_home_analog = -1;
     } else {
         if (s_portal_was_active) {
             s_portal_was_active = false;
@@ -1714,10 +2161,13 @@ void halodial_ui_update(const halodial_net_status_t *net,
                 s_setup_qr = NULL;
             }
         }
+        bool analog = hal_get_home_analog();
         lv_obj_add_flag(s_setup_card, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_lbl_time, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_lbl_date, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_wx_pill, LV_OBJ_FLAG_HIDDEN);
+        if (s_applied_home_analog != (analog ? 1 : 0)) {
+            apply_home_mode(analog, false);
+        }
 
         /* Update pre-vignetted Home photo only when generation changes */
         uint32_t pgen = halodial_photos_get_generation();
@@ -1726,14 +2176,17 @@ void halodial_ui_update(const halodial_net_status_t *net,
             const lv_img_dsc_t *img = halodial_photos_get_current_img();
             if (img) {
                 lv_img_set_src(s_bg_photo, img);
-                lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_invalidate(s_bg_photo);
+                if (!analog) {
+                    lv_obj_clear_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_invalidate(s_bg_photo);
+                }
             } else {
                 lv_obj_add_flag(s_bg_photo, LV_OBJ_FLAG_HIDDEN);
             }
         }
 
         bool is_night = false;
+        s_home_time_synced = net->time_synced;
         if (net->time_synced) {
             time_t now = time(NULL);
             struct tm ti;
@@ -1783,7 +2236,16 @@ void halodial_ui_update(const halodial_net_status_t *net,
         }
     }
 
-    /* Update Light screen */
+    /* Update Light screen only when visible (avoid hidden WiZ/LVGL work during Home animation) */
+    if (s_screen == HALODIAL_SCREEN_LIGHT) {
+        refresh_light_ui();
+    }
+}
+
+static void refresh_light_ui(void)
+{
+    if (!s_light_grp) return;
+
     int cnt = halodial_wiz_get_count();
     if (cnt <= 0) {
         label_set_if_changed(s_light_name, "No lights");
@@ -2049,8 +2511,76 @@ static void update_focus_tick(void)
     }
 }
 
+static void update_analog_tick(void)
+{
+    if (!s_analog_face) return;
+    if (hal_is_sleeping() || s_screen != HALODIAL_SCREEN_HOME ||
+        !hal_get_home_analog() || s_portal_was_active || s_vol_hud_hide_ms > 0) {
+        return;
+    }
+
+    int64_t t = now_ms();
+    if ((t - s_last_analog_ms) < 16) return; /* Liquid 60 FPS lockstep with LV_DISP_DEF_REFR_PERIOD=16 */
+    s_last_analog_ms = t;
+
+    float new_sec_f;
+    int hand_bucket;
+    if (s_home_time_synced) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        struct tm ti;
+        localtime_r(&tv.tv_sec, &ti);
+        new_sec_f = (float)ti.tm_sec + (float)tv.tv_usec / 1000000.0f;
+        s_analog_min_f = (float)ti.tm_min + new_sec_f / 60.0f;
+        s_analog_hour_f = (float)(ti.tm_hour % 12) + s_analog_min_f / 60.0f;
+        /* Minute hand moves 0.5 deg (~1.3 px at tip) every 5 seconds -> zero 1-sec hitch! */
+        hand_bucket = (ti.tm_hour * 720) + (ti.tm_min * 12) + (ti.tm_sec / 5);
+    } else {
+        int64_t us = esp_timer_get_time();
+        new_sec_f = (float)(us % 60000000LL) / 1000000.0f;
+        s_analog_min_f = 10.0f;
+        s_analog_hour_f = 10.0f + (10.0f / 60.0f);
+        hand_bucket = 0;
+    }
+
+    /* Split 2-box dirty-rect invalidation for old + new comet */
+    if (s_analog_prev_sec_f >= 0.0f) {
+        invalidate_analog_comet(s_analog_prev_sec_f);
+    }
+    s_analog_sec_f = new_sec_f;
+    invalidate_analog_comet(s_analog_sec_f);
+    s_analog_prev_sec_f = new_sec_f;
+
+    /* Refresh central hands area only when minute hand visibly advances (every 5 s) */
+    if (hand_bucket != s_analog_last_hand_bucket) {
+        s_analog_last_hand_bucket = hand_bucket;
+        lv_area_t hand_box = { 68, 68, 412, 412 };
+        lv_obj_invalidate_area(s_analog_face, &hand_box);
+    }
+}
+
+static void update_light_fast(void)
+{
+    if (s_screen != HALODIAL_SCREEN_LIGHT || hal_is_sleeping()) return;
+
+    int64_t t = now_ms();
+    uint32_t seq = halodial_wiz_get_seq();
+    if (seq != s_last_wiz_seq) {
+        s_last_wiz_seq = seq;
+        refresh_light_ui();
+    }
+
+    /* Keep live state auto-synced every 3 s while viewing Light screen (when not dragging) */
+    if ((t - s_last_wiz_poll_ms) >= 3000 && (t - s_last_touch_ctrl_ms) > 1000) {
+        s_last_wiz_poll_ms = t;
+        halodial_wiz_request_sync();
+    }
+}
+
 void halodial_ui_tick(void)
 {
     update_media_fast();
+    update_light_fast();
     update_focus_tick();
+    update_analog_tick();
 }

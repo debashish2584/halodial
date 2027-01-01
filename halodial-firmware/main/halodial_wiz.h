@@ -37,6 +37,15 @@ esp_err_t halodial_wiz_init(void);
 /** Trigger a fresh LAN broadcast discovery scan. */
 void halodial_wiz_trigger_discovery(void);
 
+/** Immediately poll live bulb status (unicast getPilot, ~5-30 ms round-trip). */
+void halodial_wiz_request_sync(void);
+
+/** Monotonic sequence counter bumped whenever any bulb state updates from LAN. */
+uint32_t halodial_wiz_get_seq(void);
+
+/** Minimum free stack bytes ever observed on wiz_task (for live diagnostics). */
+uint32_t halodial_wiz_get_stack_hwm(void);
+
 /** Save a custom friendly name for a bulb MAC in NVS and update live state. */
 esp_err_t halodial_wiz_rename_bulb(const char *mac, const char *name);
 

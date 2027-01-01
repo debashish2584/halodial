@@ -77,6 +77,7 @@ static uint8_t s_bl_percent = 80;
 static volatile bool s_sleeping = false;
 static bool s_always_on = false;        /* default OFF (25 s idle timeout) */
 static bool s_home_now_playing = true;  /* default ON */
+static bool s_home_analog = false;      /* default OFF (Photo Slideshow + Digital Clock) */
 static int64_t s_last_activity_ms = 0;
 static int64_t s_sleep_guard_until_ms = 0;
 static float s_bl_cur = 0.0f;
@@ -441,6 +442,23 @@ bool hal_get_home_now_playing(void)
     return s_home_now_playing;
 }
 
+void hal_set_home_analog(bool enabled)
+{
+    s_home_analog = enabled;
+    nvs_handle_t h;
+    if (nvs_open("halodial", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "home_analog", enabled ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "Home Display Mode: %s", enabled ? "Analog Clock" : "Photo Slideshow");
+}
+
+bool hal_get_home_analog(void)
+{
+    return s_home_analog;
+}
+
 /* ---------------- Quadrature encoder ISR ---------------- */
 static const int8_t s_qem_table[16] = {
     0, -1,  1,  0,
@@ -758,12 +776,16 @@ esp_err_t hal_board_init(void)
         nvs_handle_t h;
         uint8_t ao = 0;
         uint8_t hnp = 1;
+        uint8_t han = 0;
         if (nvs_open("halodial", NVS_READONLY, &h) == ESP_OK) {
             if (nvs_get_u8(h, "always_on", &ao) == ESP_OK) {
                 s_always_on = (ao != 0);
             }
             if (nvs_get_u8(h, "home_np", &hnp) == ESP_OK) {
                 s_home_now_playing = (hnp != 0);
+            }
+            if (nvs_get_u8(h, "home_analog", &han) == ESP_OK) {
+                s_home_analog = (han != 0);
             }
             nvs_close(h);
         }

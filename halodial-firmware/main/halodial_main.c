@@ -17,9 +17,11 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs_flash.h"
 
 #include "hal_board.h"
 #include "halodial_boot.h"
+#include "halodial_crash.h"
 #include "halodial_net.h"
 #include "halodial_ui.h"
 #include "halodial_wiz.h"
@@ -32,6 +34,18 @@ static const char *TAG = "halodial";
 void app_main(void)
 {
     ESP_LOGI(TAG, "HaloDial v2.0 starting (Neon Boot + 5-Screen Clean Luminous Dial)...");
+
+    /* Initialize NVS FIRST so hal_board_init() can load saved display settings
+     * (always_on, home_np, home_analog) immediately on boot. */
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_err);
+
+    /* Commit any panic backtrace captured in RTC_NOINIT into the 2-slot NVS crash log */
+    halodial_crash_init();
 
     ESP_ERROR_CHECK(hal_board_init());
     ESP_ERROR_CHECK(halodial_hid_init());
@@ -73,8 +87,11 @@ void app_main(void)
             }
         }
 
-        /* 3. Advance photo slideshow & refresh slow UI (250 ms) */
-        (void)halodial_photos_tick();
+        /* 3. Advance photo slideshow (skip while Analog Clock or sleeping so UI never stalls!)
+         *    and refresh slow UI (250 ms) */
+        if (!hal_get_home_analog() && !hal_is_sleeping()) {
+            (void)halodial_photos_tick();
+        }
         int64_t t = esp_timer_get_time() / 1000;
         if ((t - last_ui_refresh_ms) >= 250) {
             last_ui_refresh_ms = t;
@@ -86,7 +103,7 @@ void app_main(void)
             }
         }
 
-        /* 4. Gamma backlight ramp / idle sleep & 10 ms fast UI tick */
+        /* 4. Gamma backlight ramp / idle sleep & fast UI tick */
         hal_sleep_tick();
         if (hal_lvgl_lock(50)) {
             halodial_ui_tick();
@@ -94,6 +111,7 @@ void app_main(void)
             hal_lvgl_unlock();
         }
 
-        vTaskDelay(pdMS_TO_TICKS(10));
+        /* Tight 5 ms cadence during active Analog Clock for liquid 50-60 FPS neon orbit */
+        vTaskDelay(pdMS_TO_TICKS((hal_get_home_analog() && !hal_is_sleeping()) ? 5 : 10));
     }
 }

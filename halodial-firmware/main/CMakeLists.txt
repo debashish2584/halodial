@@ -1,6 +1,7 @@
 idf_component_register(SRCS "halodial_main.c"
                             "hal_board.c"
                             "halodial_boot.c"
+                            "halodial_crash.c"
                             "halodial_net.c"
                             "halodial_ui.c"
                             "halodial_wiz.c"
@@ -14,3 +15,5 @@ idf_component_register(SRCS "halodial_main.c"
                        REQUIRES esp_lcd esp_driver_i2c esp_driver_ledc esp_driver_gpio
                                 esp_timer nvs_flash esp_wifi esp_netif esp_event
                                 esp_http_server esp_http_client json mbedtls lwip spiffs)
+
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

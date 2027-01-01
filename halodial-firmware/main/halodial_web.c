@@ -15,6 +15,7 @@
  */
 #include "halodial_web.h"
 #include "hal_board.h"
+#include "halodial_crash.h"
 #include "halodial_hid.h"
 #include "halodial_net.h"
 #include "halodial_photos.h"
@@ -96,6 +97,10 @@ static const char DASHBOARD_HTML[] =
     "<div><div class='k'>Now Playing</div><div class='v' id='np'>...</div></div>"
     "</div></div>"
     "<div class='card'><h3>Display &amp; Slideshow</h3>"
+    "<div class='row'><div><div class='v'>Home Screen Mode</div>"
+    "<div class='k'>Photo Slideshow (digital clock) or Analog Clock</div></div>"
+    "<select id='hm' onchange='saveDisp()'>"
+    "<option value='0'>Photo Slideshow</option><option value='1'>Analog Clock</option></select></div>"
     "<div class='row'><div><div class='v'>Always-On Screen</div>"
     "<div class='k'>Default OFF (25 s idle sleep)</div></div>"
     "<label><input type='checkbox' id='ao' onchange='saveDisp()'> Enabled</label></div>"
@@ -134,6 +139,7 @@ static const char DASHBOARD_HTML[] =
     " document.getElementById('np').textContent=d.title?(d.title+(d.artist?' - '+d.artist:'')):'Idle';"
     " document.getElementById('ao').checked=!!d.always_on;"
     " document.getElementById('hnp').checked=(d.home_np!==false);"
+    " document.getElementById('hm').value=d.home_analog?'1':'0';"
     " document.getElementById('iv').value=String(d.slide_sec);"
     " document.getElementById('pcnt').textContent=d.photos.length;"
     " document.getElementById('plist').innerHTML=d.photos.map(p=>`<span class=chip>${esc(p)}<button class=btnD onclick='delImg(\"${esc(p)}\")'>x</button></span>`).join('');"
@@ -151,8 +157,9 @@ static const char DASHBOARD_HTML[] =
     " const ao=document.getElementById('ao').checked?1:0;"
     " const iv=document.getElementById('iv').value;"
     " const hnp=document.getElementById('hnp').checked?1:0;"
+    " const hm=document.getElementById('hm').value;"
     " await fetch('/display/settings',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-    " body:'always_on='+ao+'&slide_sec='+iv+'&home_np='+hnp});}"
+    " body:'always_on='+ao+'&slide_sec='+iv+'&home_np='+hnp+'&home_analog='+hm});}"
     "function prepImg(inp){const f=inp.files[0];if(!f)return;"
     " const im=new Image();const u=URL.createObjectURL(f);"
     " im.onload=()=>{URL.revokeObjectURL(u);const s=Math.min(im.width,im.height);"
@@ -237,6 +244,47 @@ static esp_err_t h_root(httpd_req_t *req)
     return httpd_resp_send(req, DASHBOARD_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
+static cJSON *build_crashes_json(void)
+{
+    cJSON *arr = cJSON_CreateArray();
+    if (!arr) return NULL;
+    for (int i = 0; i < HALODIAL_CRASH_SLOTS; i++) {
+        halodial_crash_rec_t rec;
+        if (!halodial_crash_get(i, &rec)) continue;
+        cJSON *o = cJSON_CreateObject();
+        if (!o) continue;
+        char hex[20];
+        cJSON_AddNumberToObject(o, "seq", (double)rec.seq);
+        cJSON_AddNumberToObject(o, "core", (int)rec.core);
+        cJSON_AddStringToObject(o, "task", rec.task);
+        cJSON_AddStringToObject(o, "reason", rec.reason);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)rec.pc);
+        cJSON_AddStringToObject(o, "pc", hex);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)rec.sp);
+        cJSON_AddStringToObject(o, "sp", hex);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)rec.exccause);
+        cJSON_AddStringToObject(o, "exccause", hex);
+        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)rec.excvaddr);
+        cJSON_AddStringToObject(o, "excvaddr", hex);
+        cJSON_AddNumberToObject(o, "uptime_s", (double)rec.uptime_s);
+        cJSON_AddNumberToObject(o, "free_diram", (double)rec.free_diram);
+
+        char bt_str[HALODIAL_CRASH_MAX_BT * 12];
+        size_t pos = 0;
+        bt_str[0] = '\0';
+        for (uint8_t k = 0; k < rec.bt_len && k < HALODIAL_CRASH_MAX_BT; k++) {
+            int n = snprintf(bt_str + pos, sizeof(bt_str) - pos, "%s0x%08lx",
+                             (k > 0) ? " " : "", (unsigned long)rec.bt[k]);
+            if (n > 0 && pos + (size_t)n < sizeof(bt_str)) {
+                pos += (size_t)n;
+            }
+        }
+        cJSON_AddStringToObject(o, "bt", bt_str);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return arr;
+}
+
 static esp_err_t h_status(httpd_req_t *req)
 {
     halodial_net_status_t net;
@@ -256,6 +304,7 @@ static esp_err_t h_status(httpd_req_t *req)
     cJSON_AddBoolToObject(root, "usb", halodial_hid_is_mounted());
     cJSON_AddBoolToObject(root, "always_on", hal_get_always_on());
     cJSON_AddBoolToObject(root, "home_np", hal_get_home_now_playing());
+    cJSON_AddBoolToObject(root, "home_analog", hal_get_home_analog());
     cJSON_AddNumberToObject(root, "slide_sec", halodial_photos_get_interval());
     cJSON_AddStringToObject(root, "title", mi.raw_title[0] ? mi.raw_title : mi.title);
     cJSON_AddStringToObject(root, "artist", mi.raw_artist[0] ? mi.raw_artist : mi.artist);
@@ -265,7 +314,13 @@ static esp_err_t h_status(httpd_req_t *req)
     cJSON_AddBoolToObject(root, "muted", mi.muted);
     cJSON_AddNumberToObject(root, "free_diram", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(root, "free_psram", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(root, "wiz_stack_hwm", (double)halodial_wiz_get_stack_hwm());
     cJSON_AddNumberToObject(root, "reset_reason", (int)esp_reset_reason());
+    cJSON_AddNumberToObject(root, "crash_total", (double)halodial_crash_get_total());
+    cJSON *crashes = build_crashes_json();
+    if (crashes) {
+        cJSON_AddItemToObject(root, "crashes", crashes);
+    }
 
     cJSON *bulbs = cJSON_AddArrayToObject(root, "bulbs");
     int cnt = halodial_wiz_get_count();
@@ -307,7 +362,7 @@ static esp_err_t h_disp_settings(httpd_req_t *req)
     if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty");
     body[len] = '\0';
 
-    char ao[8] = { 0 }, iv[16] = { 0 }, hnp[8] = { 0 };
+    char ao[8] = { 0 }, iv[16] = { 0 }, hnp[8] = { 0 }, han[8] = { 0 };
     if (get_form(body, "always_on", ao, sizeof(ao))) {
         hal_set_always_on(ao[0] == '1');
     }
@@ -319,6 +374,9 @@ static esp_err_t h_disp_settings(httpd_req_t *req)
     }
     if (get_form(body, "home_np", hnp, sizeof(hnp))) {
         hal_set_home_now_playing(hnp[0] == '1');
+    }
+    if (get_form(body, "home_analog", han, sizeof(han))) {
+        hal_set_home_analog(han[0] == '1');
     }
     return httpd_resp_sendstr(req, "OK");
 }
@@ -411,12 +469,35 @@ static esp_err_t h_dl_sh(httpd_req_t *req)
     return httpd_resp_send(req, INSTALL_SH_TXT, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t h_crashes(httpd_req_t *req)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_500(req);
+    cJSON_AddNumberToObject(root, "crash_total", (double)halodial_crash_get_total());
+    cJSON_AddNumberToObject(root, "reset_reason", (int)esp_reset_reason());
+    cJSON *arr = build_crashes_json();
+    if (arr) cJSON_AddItemToObject(root, "crashes", arr);
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!out) return httpd_resp_send_500(req);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t ret = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(out);
+    return ret;
+}
+
+static esp_err_t h_crashes_clear(httpd_req_t *req)
+{
+    halodial_crash_clear();
+    return httpd_resp_sendstr(req, "OK");
+}
+
 static void start_dashboard(void)
 {
     if (s_httpd) return;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 14;
     if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
         ESP_LOGW(TAG, "Dashboard httpd_start failed (portal may own port 80)");
         return;
@@ -424,6 +505,8 @@ static void start_dashboard(void)
     static const httpd_uri_t uris[] = {
         { .uri = "/",                     .method = HTTP_GET,  .handler = h_root },
         { .uri = "/api/status",           .method = HTTP_GET,  .handler = h_status },
+        { .uri = "/api/crashes",          .method = HTTP_GET,  .handler = h_crashes },
+        { .uri = "/api/crashes/clear",    .method = HTTP_POST, .handler = h_crashes_clear },
         { .uri = "/display/settings",     .method = HTTP_POST, .handler = h_disp_settings },
         { .uri = "/photos/upload",        .method = HTTP_POST, .handler = h_photo_upload },
         { .uri = "/photos/delete",        .method = HTTP_POST, .handler = h_photo_delete },
